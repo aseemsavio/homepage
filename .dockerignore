@@ -1,0 +1,7 @@
+target
+web/dist
+web/node_modules
+.git
+.env
+pgdata
+*.log

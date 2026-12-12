@@ -1,0 +1,466 @@
+use axum::{extract::{Path, Query, State}, http::StatusCode, response::IntoResponse, Json, Extension};
+use serde::Deserialize;
+use sqlx::PgPool;
+use uuid::Uuid;
+use std::collections::HashMap;
+use axum::http::HeaderMap;
+
+use crate::auth::{AppState, AuthUser};
+use crate::models::*;
+
+pub fn norm_tags(v: Option<Vec<String>>) -> Vec<String> {
+    v.unwrap_or_default().into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+pub fn detect_type(url: &str) -> String {
+    if let Ok(u) = url::Url::parse(url) {
+        let segs: Vec<&str> = u.path_segments().map(|s| s.filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+        if segs.len() <= 1 { return "app".to_string(); }
+        return "link".to_string();
+    }
+    "app".to_string()
+}
+
+pub fn guess_icon(url: &str, title: &str) -> String {
+    let t = format!("{} {}", url, title).to_lowercase();
+    let hosts: &[(&str, &str)] = &[
+        ("youtube", "youtube"), ("youtu.be", "youtube"),
+        ("github", "github"), ("gitlab", "gitlab"),
+        ("reddit", "message-circle"), ("twitter", "twitter"), ("x.com", "twitter"),
+        ("discord", "message-circle"), ("slack", "slack"),
+        ("plex", "play"), ("jellyfin", "play"), ("sonarr", "tv"), ("radarr", "film"),
+        ("torrent", "download"), ("immich", "image"), ("nextcloud", "cloud"), ("hass", "home"), ("home assistant", "home"),
+        ("portainer", "container"), ("docker", "container"), ("k8s", "container"),
+        ("grafana", "activity"), ("prometheus", "activity"), ("uptime", "activity"),
+        ("tailscale", "shield"), ("jlever", "shield"), ("vault", "key"), ("authentik", "key"), ("zitadel", "key"),
+        ("jellyseerr", "tv"), ("smb", "hard-drive"), ("nas", "hard-drive"), ("synology", "hard-drive"),
+        ("photos", "image"), ("spotify", "music"), ("music", "music"), ("youtube music", "music"),
+        ("ai", "sparkles"), ("openai", "sparkles"), ("claude", "sparkles"), ("ollama", "cpu"),
+        ("mail", "mail"), ("gmail", "mail"), ("outlook", "mail"),
+        ("drive", "cloud"), ("dropbox", "cloud"),
+        ("wiki", "book"), ("docs", "book"),
+        ("maps", "map"), ("google maps", "map"),
+        ("bank", "landmark"), ("finance", "landmark"),
+        ("cal", "calendar"),
+        ("food", "utensils"), ("shop", "shopping-bag"),
+    ];
+    for (k, icon) in hosts { if t.contains(k) { return icon.to_string(); } }
+    "globe".to_string()
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.is_empty() { return b.len(); }
+    if b.is_empty() { return a.len(); }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+fn tokenize(s: &str) -> Vec<String> {
+    s.split(|c: char| c.is_whitespace() || c == '.' || c == '/' || c == '-' || c == '_' || c == '@' || c == ':' || c == '?' || c == '&' || c == '=' || c == '+' || c == '~' || c == '#')
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .collect()
+}
+
+fn token_sim(a: &str, b: &str) -> f64 {
+    if a == b { return 1.0; }
+    if a.contains(b) || b.contains(a) {
+        // substring: penalize length ratio
+        let short = a.len().min(b.len()) as f64;
+        let long = a.len().max(b.len()) as f64;
+        return 0.6 + 0.4 * (short / long);
+    }
+    let d = levenshtein(a, b) as f64;
+    let maxlen = a.len().max(b.len()).max(1) as f64;
+    1.0 - d / maxlen
+}
+
+pub fn fuzzy_score(query: &str, text: &str) -> f64 {
+    let q = query.to_lowercase();
+    let t = text.to_lowercase();
+    if q.is_empty() { return 0.0; }
+    if t.contains(&q) { return 1.0; }
+    let q_tokens = tokenize(&q);
+    let t_tokens = tokenize(&t);
+    if q_tokens.is_empty() || t_tokens.is_empty() { return 0.0; }
+    // score = mean over query tokens of best match (multi-token queries must match most tokens)
+    let mut total = 0.0;
+    for qt in &q_tokens {
+        let mut best = 0.0f64;
+        for tt in &t_tokens { let s = token_sim(qt, tt); if s > best { best = s; } }
+        total += best;
+    }
+    let mut best = total / q_tokens.len() as f64;
+    // whole string similarity as fallback (for single-token, short text)
+    let d = levenshtein(&q, &t) as f64;
+    let maxlen = q.len().max(t.len()).max(1) as f64;
+    let s2 = 1.0 - d / maxlen;
+    best = best.max(s2);
+    best
+}
+
+pub async fn ensure_tag(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uuid> {
+    let name = name.trim();
+    if name.is_empty() { return None; }
+    sqlx::query_scalar::<_, Uuid>(r#"
+        INSERT INTO tags (id, owner_id, name) VALUES (gen_random_uuid(), $1, $2)
+        ON CONFLICT (owner_id, name) DO UPDATE SET name=excluded.name RETURNING id
+    "#).bind(owner_id).bind(name).fetch_optional(pool).await.ok().flatten()
+}
+
+pub async fn ensure_folder(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uuid> {
+    let name = name.trim();
+    if name.is_empty() { return None; }
+    sqlx::query_scalar::<_, Uuid>(r#"
+        INSERT INTO folders (id, owner_id, name) VALUES (gen_random_uuid(), $1, $2)
+        ON CONFLICT (owner_id, name) DO UPDATE SET name=excluded.name RETURNING id
+    "#).bind(owner_id).bind(name).fetch_optional(pool).await.ok().flatten()
+}
+
+pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid, folder_id: Option<Uuid>, folder_name: Option<String>,
+        title: String, description: Option<String>, icon: String, color: String,
+        type_: String, is_favorite: bool, created_at: chrono::DateTime<chrono::Utc>, updated_at: chrono::DateTime<chrono::Utc>,
+    }
+    let row = sqlx::query_as::<_, Row>(r#"
+        SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
+               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
+        FROM items i LEFT JOIN folders f ON f.id=i.folder_id WHERE i.id=$1 AND i.owner_id=$2
+    "#).bind(id).bind(owner_id).fetch_optional(pool).await.ok()??;
+    #[derive(sqlx::FromRow)]
+    struct LinkRow { id: Uuid, item_id: Uuid, url: String, label: Option<String>, icon: Option<String>, tags: Vec<String>, sort_order: i32 }
+    let links = sqlx::query_as::<_, LinkRow>("SELECT id,item_id,url,label,icon,tags,sort_order FROM item_links WHERE item_id=$1 ORDER BY sort_order, created_at").bind(id).fetch_all(pool).await.unwrap_or_default();
+    let tags: Vec<String> = sqlx::query_scalar("SELECT t.name FROM tags t JOIN item_tags it ON it.tag_id=t.id WHERE it.item_id=$1 ORDER BY t.name").bind(id).fetch_all(pool).await.unwrap_or_default();
+    Some(Item {
+        id: row.id, folder_id: row.folder_id, folder_name: row.folder_name, title: row.title,
+        description: row.description, icon: row.icon, color: row.color, type_: row.type_, is_favorite: row.is_favorite,
+        tags, links: links.into_iter().map(|l| ItemLink { id: l.id, item_id: l.item_id, url: l.url, label: l.label, icon: l.icon, tags: l.tags, sort_order: l.sort_order }).collect(),
+        created_at: row.created_at, updated_at: row.updated_at,
+    })
+}
+
+pub async fn list_items(pool: &PgPool, owner_id: Uuid, folder_filter: Option<Uuid>, type_filter: Option<String>, tag_filter: Option<String>, fav_only: bool) -> Vec<Item> {
+    // Fetch items, then enrich; small dataset so N queries fine.
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid, folder_id: Option<Uuid>, folder_name: Option<String>,
+        title: String, description: Option<String>, icon: String, color: String,
+        type_: String, is_favorite: bool, created_at: chrono::DateTime<chrono::Utc>, updated_at: chrono::DateTime<chrono::Utc>,
+    }
+    let rows = sqlx::query_as::<_, Row>(r#"
+        SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
+               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
+        FROM items i LEFT JOIN folders f ON f.id=i.folder_id
+        WHERE i.owner_id=$1
+          AND ($2::uuid IS NULL OR i.folder_id=$2)
+          AND ($3::text IS NULL OR i.type=$3)
+          AND ($4::bool=false OR i.is_favorite=true)
+        ORDER BY i.is_favorite DESC, i.updated_at DESC
+    "#).bind(owner_id).bind(folder_filter).bind(type_filter.as_deref()).bind(fav_only).fetch_all(pool).await.unwrap_or_default();
+    let mut out = Vec::new();
+    for r in rows {
+        if let Some(item) = fetch_item(pool, owner_id, r.id).await {
+            if let Some(t) = &tag_filter {
+                let tl = t.to_lowercase();
+                let has = item.tags.iter().any(|x| x.to_lowercase() == tl) || item.links.iter().any(|l| l.tags.iter().any(|x| x.to_lowercase() == tl));
+                if !has { continue; }
+            }
+            out.push(item);
+        }
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery { pub folder: Option<Uuid>, #[serde(rename="type")] pub type_: Option<String>, pub tag: Option<String>, pub favorite: Option<bool> }
+
+pub async fn h_list_items(Query(q): Query<ListQuery>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    let items = list_items(&state.pool, auth.effective_user_id, q.folder, q.type_, q.tag, q.favorite.unwrap_or(false)).await;
+    Json(serde_json::json!({"items": items, "count": items.len()}))
+}
+
+pub async fn h_get_item(Path(id): Path<Uuid>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    match fetch_item(&state.pool, auth.effective_user_id, id).await {
+        Some(item) => (StatusCode::OK, Json(serde_json::json!({"item": item}))).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "not found"}))).into_response(),
+    }
+}
+
+pub async fn h_create_item(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<CreateItemInput>) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    // resolve folder
+    let folder_id: Option<Uuid> = if let Some(fid) = input.folder_id {
+        // verify ownership
+        let ok: Option<Uuid> = sqlx::query_scalar("SELECT id FROM folders WHERE id=$1 AND owner_id=$2").bind(fid).bind(owner).fetch_optional(&state.pool).await.ok().flatten();
+        match ok { Some(x) => Some(x), None => crate::auth::default_folder_id(&state.pool, owner).await }
+    } else if let Some(fname) = input.folder_name {
+        ensure_folder(&state.pool, owner, &fname).await
+    } else {
+        crate::auth::default_folder_id(&state.pool, owner).await
+    };
+    let title = input.title.trim().to_string();
+    if title.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"title required"}))).into_response(); }
+    let links = input.links.unwrap_or_default();
+    let url0 = if !links.is_empty() { links[0].url.clone() } else { input.url.clone().unwrap_or_default() };
+    let type_ = input.type_.clone().unwrap_or_else(|| if !url0.is_empty() { detect_type(&url0) } else { "app".to_string() });
+    let icon = input.icon.clone().unwrap_or_else(|| if !url0.is_empty() { guess_icon(&url0, &title) } else { "globe".to_string() });
+    let color = input.color.clone().unwrap_or_else(|| "#0a0a0a".to_string());
+    let id = Uuid::new_v4();
+    let tx = state.pool.begin().await.unwrap();
+    let mut tx = tx;
+    if let Err(e) = sqlx::query(r#"INSERT INTO items (id, owner_id, folder_id, title, description, icon, color, type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"#).bind(id).bind(owner).bind(folder_id).bind(&title).bind(input.description.as_deref()).bind(&icon).bind(&color).bind(&type_).execute(&mut *tx).await {
+        let _ = tx.rollback().await;
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))).into_response();
+    }
+    for tag in norm_tags(input.tags.clone()) {
+        if let Some(tid) = ensure_tag(&state.pool, owner, &tag).await {
+            let _ = sqlx::query("INSERT INTO item_tags (item_id, tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(tid).execute(&mut *tx).await;
+        }
+    }
+    // links: if empty links but url provided, synthesize
+    let mut all_links = links;
+    if all_links.is_empty() {
+        if let Some(u) = input.url {
+            if !u.trim().is_empty() { all_links.push(CreateLinkInput { url: u, label: None, icon: None, tags: None }); }
+        }
+    }
+    for (idx, l) in all_links.iter().enumerate() {
+        let url = l.url.trim().to_string();
+        if url.is_empty() { continue; }
+        let tags = norm_tags(l.tags.clone());
+        let tags_text = tags.join(" ");
+        let _ = sqlx::query(r#"INSERT INTO item_links (id, item_id, url, label, icon, tags, tags_text, sort_order) VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7) ON CONFLICT (item_id, url) DO UPDATE SET label=excluded.label, icon=excluded.icon, tags=excluded.tags, tags_text=excluded.tags_text, updated_at=now()"#)
+            .bind(id).bind(&url).bind(l.label.as_deref()).bind(l.icon.as_deref()).bind(&tags).bind(&tags_text).bind(idx as i32).execute(&mut *tx).await;
+    }
+    let _ = tx.commit().await;
+    match fetch_item(&state.pool, owner, id).await {
+        Some(item) => (StatusCode::CREATED, Json(serde_json::json!({"item": item}))).into_response(),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error":"create failed"}))).into_response(),
+    }
+}
+
+pub async fn h_quick_create(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<QuickCreateInput>) -> impl IntoResponse {
+    let url = input.url.trim().to_string();
+    if url.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"url required"}))).into_response(); }
+    // basic validation: require scheme or host
+    let title = input.title.unwrap_or_else(|| {
+        if let Ok(u) = url::Url::parse(&url) {
+            u.host_str().map(|h| h.trim_start_matches("www.").to_string()).unwrap_or(url.clone())
+        } else { url.clone() }
+    });
+    let ci = CreateItemInput {
+        title,
+        description: input.description,
+        icon: input.icon.clone().or_else(|| Some(guess_icon(&url, ""))),
+        type_: input.type_.clone().or_else(|| Some(detect_type(&url))),
+        color: input.color,
+        folder_id: input.folder_id,
+        folder_name: input.folder_name,
+        tags: input.tags,
+        links: Some(vec![CreateLinkInput { url: url.clone(), label: input.link_label, icon: input.link_icon, tags: input.link_tags }]),
+        url: Some(url),
+    };
+    h_create_item(State(state), Extension(auth), Json(ci)).await.into_response()
+}
+
+pub async fn h_update_item(Path(id): Path<Uuid>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<UpdateItemInput>) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    let existing = fetch_item(&state.pool, owner, id).await;
+    if existing.is_none() { return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"not found"}))).into_response(); }
+    let ex = existing.unwrap();
+    let title = input.title.unwrap_or(ex.title);
+    let desc: Option<String> = input.description.clone().or(ex.description.clone());
+    let icon = input.icon.unwrap_or(ex.icon);
+    let color = input.color.unwrap_or(ex.color);
+    let type_ = input.type_.unwrap_or(ex.type_);
+    let is_fav = input.is_favorite.unwrap_or(ex.is_favorite);
+    let folder_id: Option<Uuid> = if let Some(fid) = input.folder_id { Some(fid) }
+        else if let Some(fname) = input.folder_name { ensure_folder(&state.pool, owner, &fname).await }
+        else { ex.folder_id };
+    let _ = sqlx::query(r#"UPDATE items SET title=$1, description=$2, icon=$3, color=$4, type=$5, is_favorite=$6, folder_id=$7, updated_at=now() WHERE id=$8 AND owner_id=$9"#)
+        .bind(&title).bind(desc.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_fav).bind(folder_id).bind(id).bind(owner).execute(&state.pool).await;
+    if let Some(tags) = input.tags {
+        let _ = sqlx::query("DELETE FROM item_tags WHERE item_id=$1").bind(id).execute(&state.pool).await;
+        for tag in norm_tags(Some(tags)) {
+            if let Some(tid) = ensure_tag(&state.pool, owner, &tag).await {
+                let _ = sqlx::query("INSERT INTO item_tags (item_id, tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(tid).execute(&state.pool).await;
+            }
+        }
+    }
+    match fetch_item(&state.pool, owner, id).await {
+        Some(item) => (StatusCode::OK, Json(serde_json::json!({"item": item}))).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"not found"}))).into_response(),
+    }
+}
+
+pub async fn h_delete_item(Path(id): Path<Uuid>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    let r = sqlx::query("DELETE FROM items WHERE id=$1 AND owner_id=$2").bind(id).bind(auth.effective_user_id).execute(&state.pool).await;
+    match r {
+        Ok(res) if res.rows_affected() > 0 => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        _ => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"not found"}))).into_response(),
+    }
+}
+
+pub async fn h_add_link(Path(id): Path<Uuid>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<CreateLinkInput>) -> impl IntoResponse {
+    let url = input.url.trim().to_string();
+    if url.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"url required"}))).into_response(); }
+    let item = fetch_item(&state.pool, auth.effective_user_id, id).await;
+    if item.is_none() { return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"item not found"}))).into_response(); }
+    let tags = norm_tags(input.tags);
+    let tags_text = tags.join(" ");
+    let tid = Uuid::new_v4();
+    let _ = sqlx::query(r#"INSERT INTO item_links (id, item_id, url, label, icon, tags, tags_text, sort_order) VALUES ($1,$2,$3,$4,$5,$6,$7, (SELECT coalesce(max(sort_order),0)+1 FROM item_links WHERE item_id=$2)) ON CONFLICT (item_id, url) DO UPDATE SET label=excluded.label, icon=excluded.icon, tags=excluded.tags, tags_text=excluded.tags_text, updated_at=now() RETURNING id"#)
+        .bind(tid).bind(id).bind(&url).bind(input.label.as_deref()).bind(input.icon.as_deref()).bind(&tags).bind(&tags_text).execute(&state.pool).await;
+    match fetch_item(&state.pool, auth.effective_user_id, id).await {
+        Some(item) => (StatusCode::OK, Json(serde_json::json!({"item": item}))).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"not found"}))).into_response(),
+    }
+}
+
+pub async fn h_delete_link(Path((id, link_id)): Path<(Uuid, Uuid)>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    let owned = fetch_item(&state.pool, auth.effective_user_id, id).await;
+    if owned.is_none() { return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"item not found"}))).into_response(); }
+    let _ = sqlx::query("DELETE FROM item_links WHERE id=$1 AND item_id=$2").bind(link_id).bind(id).execute(&state.pool).await;
+    match fetch_item(&state.pool, auth.effective_user_id, id).await {
+        Some(item) => (StatusCode::OK, Json(serde_json::json!({"item": item}))).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"not found"}))).into_response(),
+    }
+}
+
+pub async fn h_list_folders(State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    #[derive(sqlx::FromRow, serde::Serialize)]
+    struct Row { id: Uuid, name: String, color: Option<String>, icon: Option<String>, sort_order: i32, is_default: bool }
+    // ensure default folder exists
+    let _ = sqlx::query("INSERT INTO folders (id, owner_id, name, is_default, sort_order) VALUES (gen_random_uuid(),$1,'Home',true,0) ON CONFLICT (owner_id, name) DO NOTHING").bind(auth.effective_user_id).execute(&state.pool).await;
+    let rows = sqlx::query_as::<_, Row>("SELECT id,name,color,icon,sort_order,is_default FROM folders WHERE owner_id=$1 ORDER BY sort_order, name").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+    Json(serde_json::json!({"folders": rows}))
+}
+
+pub async fn h_create_folder(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<UpsertFolderInput>) -> impl IntoResponse {
+    let name = input.name.trim().to_string();
+    if name.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"name required"}))).into_response(); }
+    let id = Uuid::new_v4();
+    let _ = sqlx::query("INSERT INTO folders (id, owner_id, name, color, icon) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner_id, name) DO UPDATE SET color=excluded.color, icon=excluded.icon").bind(id).bind(auth.effective_user_id).bind(&name).bind(input.color.as_deref()).bind(input.icon.as_deref()).execute(&state.pool).await;
+    h_list_folders(State(state), Extension(auth)).await.into_response()
+}
+
+pub async fn h_delete_folder(Path(id): Path<Uuid>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    // do not delete default
+    let is_def: Option<bool> = sqlx::query_scalar("SELECT is_default FROM folders WHERE id=$1 AND owner_id=$2").bind(id).bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten();
+    if is_def == Some(true) { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"cannot delete default folder"}))).into_response(); }
+    // move items to default
+    if let Some(def) = crate::auth::default_folder_id(&state.pool, auth.effective_user_id).await {
+        let _ = sqlx::query("UPDATE items SET folder_id=$1 WHERE folder_id=$2 AND owner_id=$3").bind(def).bind(id).bind(auth.effective_user_id).execute(&state.pool).await;
+    }
+    let _ = sqlx::query("DELETE FROM folders WHERE id=$1 AND owner_id=$2").bind(id).bind(auth.effective_user_id).execute(&state.pool).await;
+    (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
+}
+
+pub async fn h_list_tags(State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    #[derive(sqlx::FromRow, serde::Serialize)]
+    struct Row { id: Uuid, name: String, color: Option<String> }
+    let rows = sqlx::query_as::<_, Row>("SELECT id,name,color FROM tags WHERE owner_id=$1 ORDER BY name").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+    Json(serde_json::json!({"tags": rows}))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery { pub q: String }
+#[derive(Debug, Deserialize)]
+pub struct AutocompleteQuery { pub kind: String, pub q: Option<String> }
+
+pub async fn h_search(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Query(q): Query<SearchQuery>) -> impl IntoResponse {
+    let items = list_items(&state.pool, auth.effective_user_id, None, None, None, false).await;
+    let qv = q.q.trim().to_string();
+    if qv.is_empty() { return Json(serde_json::json!({"items": [], "count": 0})); }
+    let ql = qv.to_lowercase();
+    let mut scored: Vec<(f64, Item)> = Vec::new();
+    for item in items {
+        let mut best = 0.0f64;
+        best = best.max(fuzzy_score(&ql, &item.title));
+        if let Some(d) = &item.description { best = best.max(fuzzy_score(&ql, d) * 0.9); }
+        best = best.max(item.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max) * 0.95);
+        if let Some(f) = &item.folder_name { best = best.max(fuzzy_score(&ql, f) * 0.8); }
+        for l in &item.links {
+            best = best.max(fuzzy_score(&ql, &l.url));
+            if let Some(lb) = &l.label { best = best.max(fuzzy_score(&ql, lb)); }
+            best = best.max(l.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max));
+        }
+        if best >= 0.45 { scored.push((best, item)); }
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(50);
+    let results: Vec<serde_json::Value> = scored.into_iter().map(|(s, item)| serde_json::json!({"score": s, "item": item})).collect();
+    Json(serde_json::json!({"items": results, "count": results.len(), "query": qv}))
+}
+
+pub async fn h_autocomplete(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Query(q): Query<AutocompleteQuery>) -> impl IntoResponse {
+    let ql = q.q.unwrap_or_default().to_lowercase();
+    let items = list_items(&state.pool, auth.effective_user_id, None, None, None, false).await;
+    let mut suggestions: Vec<String> = Vec::new();
+    match q.kind.as_str() {
+        "tag" => {
+            let mut set = std::collections::HashSet::new();
+            for i in &items { for t in &i.tags { set.insert(t.clone()); } for l in &i.links { for t in &l.tags { set.insert(t.clone()); } } }
+            let db_tags: Vec<String> = sqlx::query_scalar("SELECT name FROM tags WHERE owner_id=$1").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+            for t in db_tags { set.insert(t); }
+            for s in set { if s.to_lowercase().contains(&ql) || fuzzy_score(&ql, &s) > 0.6 { suggestions.push(s); } }
+        }
+        "folder" => {
+            let rows: Vec<String> = sqlx::query_scalar("SELECT name FROM folders WHERE owner_id=$1 ORDER BY name").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+            for s in rows { if s.to_lowercase().contains(&ql) || fuzzy_score(&ql, &s) > 0.6 { suggestions.push(s); } }
+        }
+        "title" | "item" => {
+            for i in &items { if i.title.to_lowercase().contains(&ql) || fuzzy_score(&ql, &i.title) > 0.55 { suggestions.push(i.title.clone()); } }
+        }
+        "url" => {
+            for i in &items { for l in &i.links { if l.url.to_lowercase().contains(&ql) || fuzzy_score(&ql, &l.url) > 0.5 { suggestions.push(l.url.clone()); } } }
+        }
+        _ => {
+            for i in &items { if i.title.to_lowercase().contains(&ql) { suggestions.push(i.title.clone()); } }
+        }
+    }
+    suggestions.sort(); suggestions.dedup(); suggestions.truncate(10);
+    Json(serde_json::json!({"suggestions": suggestions}))
+}
+
+pub async fn h_me(State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    #[derive(sqlx::FromRow)]
+    struct Row { id: Uuid, oidc_sub: String, email: String, display_name: Option<String>, avatar_url: Option<String>, is_admin: bool, can_impersonate: bool }
+    let u = sqlx::query_as::<_, Row>("SELECT id, oidc_sub, email, display_name, avatar_url, is_admin, can_impersonate FROM users WHERE id=$1").bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten();
+    let (id, email, name, avatar, is_admin, can_imp) = match u {
+        Some(r) => (r.id.to_string(), r.email, r.display_name, r.avatar_url, r.is_admin, r.is_admin || r.can_impersonate),
+        None => (auth.effective_user_id.to_string(), auth.email.clone(), auth.display_name.clone(), None, auth.is_admin, auth.is_admin || auth.can_impersonate),
+    };
+    Json(serde_json::json!({"user": {"id": id, "sub": auth.oidc_sub, "effective_id": auth.effective_user_id.to_string(), "email": email, "display_name": name, "avatar_url": avatar, "is_admin": is_admin, "can_impersonate": can_imp, "impersonating": auth.impersonating, "via": auth.via}}))
+}
+
+pub async fn h_stats(State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    let c_items: i64 = sqlx::query_scalar("SELECT count(*) FROM items WHERE owner_id=$1").bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten().unwrap_or(0);
+    let c_links: i64 = sqlx::query_scalar("SELECT count(*) FROM item_links l JOIN items i ON i.id=l.item_id WHERE i.owner_id=$1").bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten().unwrap_or(0);
+    let c_folders: i64 = sqlx::query_scalar("SELECT count(*) FROM folders WHERE owner_id=$1").bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten().unwrap_or(0);
+    let c_tags: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE owner_id=$1").bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten().unwrap_or(0);
+    Json(serde_json::json!({"items": c_items, "links": c_links, "folders": c_folders, "tags": c_tags}))
+}
+
+pub async fn h_users(State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+    if !auth.is_admin && !auth.can_impersonate {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"admin only"}))).into_response();
+    }
+    #[derive(sqlx::FromRow, serde::Serialize)]
+    struct Row { id: Uuid, oidc_sub: String, email: String, display_name: Option<String>, is_admin: bool, can_impersonate: bool }
+    let rows = sqlx::query_as::<_, Row>("SELECT id, oidc_sub, email, display_name, is_admin, can_impersonate FROM users ORDER BY email").fetch_all(&state.pool).await.unwrap_or_default();
+    Json(serde_json::json!({"users": rows})).into_response()
+}
