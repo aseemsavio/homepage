@@ -13,6 +13,17 @@ ARG TARGETARCH
 RUN apk add --no-cache musl-dev
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
+# Dependency layer: compile third-party crates once against a dummy binary so
+# Docker/GHA cache reuses them; source-only changes then only rebuild linq.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) TRIPLE=x86_64-unknown-linux-musl ;; \
+      arm64) TRIPLE=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    rustup target add "$TRIPLE"; \
+    mkdir -p src; printf 'fn main() {}\n' > src/main.rs; \
+    CARGO_TARGET_DIR=/app/target cargo build --release --locked --target "$TRIPLE"
 COPY migrations ./migrations
 COPY src ./src
 COPY --from=web /web/dist ./web/dist
@@ -23,7 +34,6 @@ RUN set -eu; \
       arm64) TRIPLE=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    rustup target add "$TRIPLE"; \
     cargo fmt --check; \
     CARGO_TARGET_DIR=/app/target cargo test --release --locked --target "$TRIPLE"; \
     CARGO_TARGET_DIR=/app/target cargo build --release --locked --target "$TRIPLE"; \
