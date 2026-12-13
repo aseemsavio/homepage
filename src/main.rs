@@ -25,7 +25,7 @@ use config::Config;
 struct Assets;
 
 fn public_path(path: &str) -> bool {
-    if path == "/" || path.starts_with("/assets/") || path == "/favicon.ico" || path == "/healthz" { return true; }
+    if path == "/" || path.starts_with("/assets/") || path == "/favicon.ico" || path == "/healthz" || path == "/robots.txt" { return true; }
     if path.starts_with("/auth/") || path.starts_with("/.well-known/") || path.starts_with("/oauth/") { return true; }
     if path == "/api/healthz" || path == "/api/health" { return true; }
     // static files (js/css/png) - check via Assets existence: treat known extensions as public
@@ -597,6 +597,10 @@ async fn h_wk_openid(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 // ---------------- static ----------------
+async fn h_robots() -> impl IntoResponse {
+    ([("content-type", "text/plain")], "User-agent: *\nDisallow: /\n")
+}
+
 async fn h_static(req: Request) -> impl IntoResponse {
     let path = req.uri().path();
     let file_path = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
@@ -604,7 +608,12 @@ async fn h_static(req: Request) -> impl IntoResponse {
         let mime = mime_guess::from_path(file_path).first_or_octet_stream();
         let mut resp = (StatusCode::OK, content.data).into_response();
         resp.headers_mut().insert("Content-Type", HeaderValue::from_str(mime.as_ref()).unwrap());
-        resp.headers_mut().insert("Cache-Control", HeaderValue::from_str("public, max-age=31536000, immutable").unwrap());
+        if file_path == "index.html" {
+            // HTML must revalidate so new builds are picked up immediately
+            resp.headers_mut().insert("Cache-Control", HeaderValue::from_str("no-cache, must-revalidate").unwrap());
+        } else {
+            resp.headers_mut().insert("Cache-Control", HeaderValue::from_str("public, max-age=31536000, immutable").unwrap());
+        }
         resp
     } else if Assets::get("index.html").is_some() {
         // SPA fallback for non-API routes
@@ -667,6 +676,7 @@ async fn main() {
     let app = Router::new()
         // health
         .route("/healthz", get(|| async { (StatusCode::OK, "ok") }))
+        .route("/robots.txt", get(h_robots))
         .route("/api/healthz", get(|| async { (StatusCode::OK, Json(serde_json::json!({"ok": true}))) }))
         // auth
         .route("/auth/login", get(h_auth_login))

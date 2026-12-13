@@ -5,3 +5,4 @@ web/node_modules/
 *.log
 pgdata/
 .DS_Store
+opencode.json

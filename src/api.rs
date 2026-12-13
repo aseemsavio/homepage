@@ -75,11 +75,12 @@ fn tokenize(s: &str) -> Vec<String> {
 
 fn token_sim(a: &str, b: &str) -> f64 {
     if a == b { return 1.0; }
-    if a.contains(b) || b.contains(a) {
-        // substring: penalize length ratio
-        let short = a.len().min(b.len()) as f64;
-        let long = a.len().max(b.len()) as f64;
-        return 0.6 + 0.4 * (short / long);
+    // Only prefix matches earn the substring bonus. A short word buried inside a
+    // longer query ("host" inside "notarealhost") should not match.
+    let short = if a.len() <= b.len() { a } else { b };
+    let long = if a.len() <= b.len() { b } else { a };
+    if short.len() >= 3 && long.starts_with(short) {
+        return 0.6 + 0.4 * (short.len() as f64 / long.len() as f64);
     }
     let d = levenshtein(a, b) as f64;
     let maxlen = a.len().max(b.len()).max(1) as f64;
@@ -398,7 +399,7 @@ pub async fn h_search(State(state): State<AppState>, Extension(auth): Extension<
             if let Some(lb) = &l.label { best = best.max(fuzzy_score(&ql, lb)); }
             best = best.max(l.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max));
         }
-        if best >= 0.45 { scored.push((best, item)); }
+        if best >= 0.55 { scored.push((best, item)); }
     }
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     scored.truncate(50);

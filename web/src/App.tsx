@@ -1,214 +1,333 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, type Item, type Folder, type User } from './api'
+import { api, hostOf, type Item, type User } from './api'
 import { Icon } from './icons'
-import { SearchBar, Card, AddWizard, EditSheet, tileBg } from './components'
+import { Palette, AddWizard, EditSheet } from './components'
+import { Library } from './Library'
 
 function useTheme() {
-  const [theme, setTheme] = useState<'light'|'dark'>(() => {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('theme')
     if (saved === 'light' || saved === 'dark') return saved
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    return 'dark'
   })
-  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme) }, [theme])
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('theme', theme)
+  }, [theme])
   return [theme, setTheme] as const
+}
+
+function useRoute() {
+  const [path, setPath] = useState(() => window.location.pathname)
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname)
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+  const go = useCallback((to: string) => {
+    if (to !== window.location.pathname) window.history.pushState({}, '', to)
+    setPath(to)
+  }, [])
+  return { path, go }
 }
 
 export default function App() {
   const [theme, setTheme] = useTheme()
+  const { path, go } = useRoute()
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [items, setItems] = useState<Item[]>([])
-  const [folders, setFolders] = useState<Folder[]>([])
-  const [q, setQ] = useState('')
-  const [results, setResults] = useState<{score:number; item: Item}[]>([])
-  const [searching, setSearching] = useState(false)
-  const [filter, setFilter] = useState<{ type?: string; folder?: string; fav?: boolean }>({})
-  const [showAdd, setShowAdd] = useState(false)
+  const [err, setErr] = useState('')
+  const [addOpen, setAddOpen] = useState(false)
   const [addUrl, setAddUrl] = useState('')
   const [editItem, setEditItem] = useState<Item | null>(null)
   const [toast, setToast] = useState('')
-  const [err, setErr] = useState('')
-  const [userMenu, setUserMenu] = useState(false)
+  const [toastOut, setToastOut] = useState(false)
+  const [menu, setMenu] = useState(false)
   const [allUsers, setAllUsers] = useState<any[]>([])
+  const [paletteActive, setPaletteActive] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (userMenu && user?.can_impersonate) { api.users().then(r => setAllUsers(r.users)).catch(() => {}) }
-  }, [userMenu, user?.can_impersonate])
+  const toastTimer = useRef<number | undefined>(undefined)
 
-  const toast2 = (m: string) => { setToast(m); setTimeout(() => setToast(''), 2200) }
+  const flash = (m: string) => {
+    setToast(m); setToastOut(false)
+    window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => {
+      setToastOut(true)
+      toastTimer.current = window.setTimeout(() => { setToast(''); setToastOut(false) }, 220)
+    }, 2100)
+  }
 
   const load = useCallback(async () => {
     try {
-      const [it, fo] = await Promise.all([api.items(), api.folders()])
-      setItems(it.items); setFolders(fo.folders)
+      const it = await api.items()
+      setItems(it.items)
     } catch (e: any) { if (e.status !== 401) setErr(e.message) }
   }, [])
 
   useEffect(() => {
     (async () => {
-      try { const m = await api.me(); setUser(m.user); await load() }
-      catch (e: any) { if (e.status !== 401) setErr(e.message) }
-      finally { setAuthLoading(false) }
+      try {
+        const m = await api.me()
+        setUser(m.user)
+        await load()
+      } catch (e: any) {
+        if (e.status !== 401) setErr(e.message)
+      } finally { setAuthLoading(false) }
     })()
   }, [load])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); inputRef.current?.focus(); inputRef.current?.select() }
-      if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') { e.preventDefault(); inputRef.current?.focus() }
-      if (e.key === 'Escape') { setShowAdd(false); setEditItem(null) }
-    }
-    window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
-  }, [])
+    document.title = path.startsWith('/library') ? 'Library' : 'Home'
+  }, [path])
 
-  // debounced search
   useEffect(() => {
-    if (!q.trim()) { setResults([]); setSearching(false); return }
-    setSearching(true)
-    const t = setTimeout(() => {
-      api.search(q).then(r => setResults(r.items)).catch(() => setResults([])).finally(() => setSearching(false))
-    }, 180)
-    return () => clearTimeout(t)
-  }, [q])
+    if (menu && user?.can_impersonate) api.users().then(r => setAllUsers(r.users)).catch(() => {})
+  }, [menu, user?.can_impersonate])
 
-  const filtered = useMemo(() => {
-    let list = items
-    if (filter.fav) list = list.filter(i => i.is_favorite)
-    if (filter.type) list = list.filter(i => i.type === filter.type)
-    if (filter.folder) list = list.filter(i => i.folder_id === filter.folder)
-    if (q.trim() && results.length === 0 && !searching) {
-      // client-side fallback: show nothing (server already fuzzy); keep list as-is? Better hide grid while typing.
-      return [] as Item[]
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = document.activeElement
+      const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        if (user) { go('/'); setTimeout(() => inputRef.current?.focus(), 30) }
+      }
+      if (e.key === '/' && !typing && user) {
+        e.preventDefault(); go('/'); setTimeout(() => inputRef.current?.focus(), 30)
+      }
+      if (e.key === 'Escape') { setAddOpen(false); setEditItem(null); setMenu(false) }
     }
-    if (q.trim() && results.length) return results.map(r => r.item)
-    return list
-  }, [items, filter, q, results, searching])
-
-  const groups = useMemo(() => {
-    const map = new Map<string, { name: string; id: string | null; items: Item[] }>()
-    for (const it of filtered) {
-      const key = it.folder_id || '__default__'
-      if (!map.has(key)) map.set(key, { name: it.folder_name || 'Home', id: it.folder_id, items: [] })
-      map.get(key)!.items.push(it)
-    }
-    return Array.from(map.values())
-  }, [filtered])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [user, go])
 
   const openItem = (it: Item) => {
     const url = it.links[0]?.url
     if (!url) { setEditItem(it); return }
     window.open(url, '_blank', 'noopener')
   }
-  const copyItem = async (it: Item) => {
+
+  const copyItem = (it: Item) => {
     const url = it.links[0]?.url
-    if (url) { await navigator.clipboard.writeText(url); toast2('Link copied') }
-  }
-  const toggleFav = async (it: Item) => {
-    const r = await api.update(it.id, { is_favorite: !it.is_favorite })
-    setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
-  }
-  const doDelete = async (it: Item) => {
-    if (!confirm(`Delete “${it.title}”?`)) return
-    await api.remove(it.id); setItems(prev => prev.filter(x => x.id !== it.id)); toast2('Deleted')
+    if (!url) return
+    let done = false
+    const ok = () => { if (!done) { done = true; flash('Copied') } }
+    const fail = () => { if (!done) { done = true; flash('Copy failed') } }
+    // Synchronous path keeps the user gesture and always gives feedback
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = url
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.top = '-1000px'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      const copied = document.execCommand('copy')
+      ta.remove()
+      if (copied) { ok(); return }
+    } catch { /* fall through */ }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).then(ok).catch(fail)
+      window.setTimeout(fail, 900)
+    } else {
+      fail()
+    }
   }
 
-  if (authLoading) return <div className="loginwrap"><div style={{ color: 'var(--ink-2)', fontSize: 15 }}>Loading…</div></div>
+  const toggleFav = async (it: Item) => {
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_favorite: !x.is_favorite } : x))
+    try {
+      const r = await api.update(it.id, { is_favorite: !it.is_favorite })
+      setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
+    } catch { load() }
+  }
+
+  const doDelete = (it: Item) => {
+    api.remove(it.id)
+      .then(() => { setItems(prev => prev.filter(x => x.id !== it.id)); flash('Deleted') })
+      .catch(load)
+  }
+
+  const impersonate = (email: string) => {
+    localStorage.setItem('imp_email', email)
+    window.location.reload()
+  }
+  const exitImpersonate = () => {
+    localStorage.removeItem('imp_email')
+    window.location.reload()
+  }
+
+  if (authLoading) return <div className="loading">Loading</div>
 
   if (!user) {
     return (
-      <div className="loginwrap">
-        <div className="logincard">
-          <div className="wordmark" style={{ justifyContent: 'center', fontSize: 26 }}><span className="dot">H</span> Home</div>
-          <h1>Your homelab, searchable.</h1>
-          <p>Apps, links and services in one calm place. Sign in with your identity provider (Zitadel / OIDC).</p>
-          {err && <div style={{ fontSize: 13, marginBottom: 12, color: '#b91c1c' }}>{err}</div>}
-          <a className="pillbtn" href="/auth/login" style={{ display: 'flex', justifyContent: 'center', padding: 15, fontSize: 15 }}>Sign in</a>
-          <div style={{ marginTop: 18, fontSize: 12.5, color: 'var(--ink-3)', textAlign: 'left', lineHeight: 1.6 }}>
-            <b>MCP / Cursor:</b> point your client at <code>/mcp</code> — it will discover auth automatically. API: <code>/api</code> · OAuth bridge: <code>/oauth/*</code>
-          </div>
-          <button className="iconbtn" style={{ margin: '14px auto 0' }} onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Toggle theme"><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} /></button>
+      <main className="signin">
+        <div className="signin-inner">
+          <span className="signin-mark"><Icon name="home" size={24} /></span>
+          <a className="btn primary" href="/auth/login">Sign in with SSO</a>
+          {err && <div className="error-line">{err}</div>}
         </div>
-      </div>
+        <div className="signin-foot">
+          <button className="iconbtn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Theme">
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
+          </button>
+        </div>
+      </main>
     )
   }
+
+  const onLibrary = path.startsWith('/library')
 
   return (
     <div>
       <header className="topbar">
-        <div className="wordmark"><span className="dot">H</span> Home</div>
+        <a
+          className="brand"
+          href="/"
+          onClick={e => { e.preventDefault(); go('/') }}
+          aria-label="Home"
+        >
+          <span className="brand-dot"><Icon name="home" size={14} /></span>
+          <span className="lbl">home</span>
+        </a>
         <div className="spacer" />
-        <button className="iconbtn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Theme"><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={19} /></button>
-        <button className="pillbtn hide-m" onClick={() => { setAddUrl(''); setShowAdd(true) }}><Icon name="plus" size={16} /> Add</button>
+        <button
+          className={`iconbtn ${onLibrary ? 'on' : ''}`}
+          onClick={() => go(onLibrary ? '/' : '/library')}
+          aria-label="Library"
+          title="Library"
+        >
+          <Icon name="grid" size={18} />
+        </button>
+        <button className="iconbtn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Theme">
+          <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
+        </button>
+        <button className="btn primary labeled" onClick={() => { setAddUrl(''); setAddOpen(true) }}>
+          <Icon name="plus" size={15} />
+          <span className="txt">Add</span>
+        </button>
         <div style={{ position: 'relative' }}>
-          <button className="iconbtn" style={{ overflow: 'hidden', borderRadius: 99, width: 38 }} onClick={() => setUserMenu(o => !o)} aria-label="Account">
-            {user.avatar_url ? <img src={user.avatar_url} alt="" style={{ width: 38, height: 38, objectFit: 'cover' }} /> : <Icon name="user" size={19} />}
+          <button className="iconbtn" onClick={() => setMenu(m => !m)} aria-label="Account">
+            <Icon name="user" size={18} />
           </button>
-          {userMenu && (
-            <div className="menu" style={{ top: 46 }}>
-              <div style={{ padding: '8px 10px', fontSize: 13 }}><b>{user.display_name || user.email}</b><div style={{ color: 'var(--ink-3)', fontSize: 12 }}>{user.email}</div>{user.is_admin && <span className="tagpill">admin</span>}</div>
-              <button onClick={() => { setTheme(t => t === 'dark' ? 'light' : 'dark') }}><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} /> {theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
-              {user.can_impersonate && allUsers.length > 1 && (
-                <>
-                  <div style={{ padding: '8px 10px 4px', fontSize: 11, color: 'var(--ink-3)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em' }}>Impersonate</div>
-                  {allUsers.filter(u => u.email !== user.email).slice(0, 6).map(u => (
-                    <button key={u.id} onClick={() => { localStorage.setItem('imp_email', u.email); window.location.reload() }}><Icon name="eye" size={16} /> {u.email}</button>
-                  ))}
-                </>
-              )}
-              <button onClick={() => { window.location.href = '/auth/logout' }}><Icon name="logout" size={16} /> Sign out</button>
-            </div>
+          {menu && (
+            <>
+              <div className="menu-backdrop" onClick={() => setMenu(false)} />
+              <div className="menu" style={{ top: 42, right: 0 }}>
+                <div className="mhead">
+                  <b>{user.display_name || user.email}</b>
+                  <span>{user.email}</span>
+                </div>
+                {user.can_impersonate && allUsers.filter(u => u.email !== user.email).length > 0 && (
+                  <>
+                    <div className="mlabel">Impersonate</div>
+                    {allUsers.filter(u => u.email !== user.email).slice(0, 5).map(u => (
+                      <button key={u.id} onClick={() => impersonate(u.email)}>
+                        <Icon name="eye" size={15} /> {u.email}
+                      </button>
+                    ))}
+                  </>
+                )}
+                <button onClick={() => { window.location.href = '/auth/logout' }}>
+                  <Icon name="logout" size={15} /> Sign out
+                </button>
+              </div>
+            </>
           )}
         </div>
       </header>
 
-      <main className="wrap">
-        <div className="hero">
-          <h1>{user.display_name ? `${user.display_name.split(' ')[0]}, ` : ''}what do you need?</h1>
-          <p>Type to search — typos are fine. Enter opens the best match.</p>
-          <SearchBar q={q} setQ={setQ} results={results} searching={searching} onPick={openItem} inputRef={inputRef} />
-          {user.impersonating && (
-            <div className="impbanner"><Icon name="eye" size={16} /><span>Impersonating <b>{user.impersonating}</b> (admin view)</span><button className="pillbtn secondary" style={{ marginLeft: 8, padding: '5px 12px' }} onClick={() => { localStorage.removeItem('imp_email'); window.location.reload() }}>Exit</button></div>
-          )}
-        </div>
-
-        <div className="filters" role="tablist" aria-label="Filters">
-          <button className={`chip ${!filter.type && !filter.fav && !filter.folder ? 'active' : ''}`} onClick={() => setFilter({})}>All</button>
-          <button className={`chip ${filter.fav ? 'active' : ''}`} onClick={() => setFilter(f => ({ ...f, fav: !f.fav }))}><Icon name="star" size={14} /> Favorites</button>
-          <button className={`chip ${filter.type === 'app' ? 'active' : ''}`} onClick={() => setFilter(f => ({ ...f, type: f.type === 'app' ? undefined : 'app' }))}><Icon name="app" size={14} /> Apps</button>
-          <button className={`chip ${filter.type === 'link' ? 'active' : ''}`} onClick={() => setFilter(f => ({ ...f, type: f.type === 'link' ? undefined : 'link' }))}><Icon name="link" size={14} /> Links</button>
-          {folders.map(f => (
-            <button key={f.id} className={`chip ${filter.folder === f.id ? 'active' : ''}`} onClick={() => setFilter(prev => ({ ...prev, folder: prev.folder === f.id ? undefined : f.id }))}><Icon name="folder" size={14} /> {f.name}</button>
-          ))}
-        </div>
-
-        {err && <div style={{ marginTop: 16, fontSize: 13, color: '#b91c1c' }}>{err}</div>}
-
-        {filtered.length === 0 ? (
-          <div className="empty">
-            <span className="tile" style={{ width: 64, height: 64, borderRadius: 20, background: 'var(--surface-2)', color: 'var(--ink-2)', display: 'inline-grid', placeItems: 'center' }}><Icon name="search" size={28} /></span>
-            <h3>{q ? 'Nothing matched' : 'Nothing here yet'}</h3>
-            <p>{q ? 'Check spelling, or add this one — it takes two fields.' : 'Paste a link and you are done. Title pre-fills from the hostname; everything else is optional.'}</p>
-            <button className="pillbtn" onClick={() => { setAddUrl(q.trim().startsWith('http') ? q.trim() : ''); setShowAdd(true) }}><Icon name="plus" size={16} /> Add a link</button>
+      {user.impersonating && (
+        <div className="page" style={{ paddingBottom: 0 }}>
+          <div className="impbanner">
+            <Icon name="eye" size={15} />
+            <span>{user.impersonating}</span>
+            <button className="btn ghost" onClick={exitImpersonate}>Exit</button>
           </div>
-        ) : (
-          groups.map(g => (
-            <section key={g.id || g.name} className="section">
-              <div className="sectionhead">
-                <h2>{g.name}</h2><span className="count">{g.items.length} item{g.items.length > 1 ? 's' : ''}</span>
-              </div>
-              <div className="grid">
-                {g.items.map(it => <Card key={it.id} item={it} onOpen={openItem} onEdit={setEditItem} onDelete={doDelete} onToggleFav={toggleFav} onAddLink={async (it) => { setAddUrl(''); setEditItem(it) }} onCopy={copyItem} />)}
-              </div>
-            </section>
-          ))
-        )}
-      </main>
+        </div>
+      )}
 
-      <button className="fab" onClick={() => { setAddUrl(''); setShowAdd(true) }}><Icon name="plus" size={18} /> Add</button>
+      {onLibrary ? (
+        <Library
+          items={items}
+          onOpen={openItem}
+          onEdit={setEditItem}
+          onDelete={doDelete}
+          onToggleFav={toggleFav}
+          onCopy={copyItem}
+          onAdd={() => { setAddUrl(''); setAddOpen(true) }}
+        />
+      ) : (
+        <Home
+          items={items}
+          inputRef={inputRef}
+          onOpen={openItem}
+          onAdd={(q) => { setAddUrl(q); setAddOpen(true) }}
+          onPaletteChange={setPaletteActive}
+        />
+      )}
 
-      {showAdd && <AddWizard folders={folders} tags={[]} initialUrl={addUrl} onClose={() => setShowAdd(false)} onCreated={(it) => { setItems(p => [it, ...p]); setShowAdd(false); toast2('Added “' + it.title + '”') }} />}
-      {editItem && <EditSheet item={editItem} folders={folders} onClose={() => { setEditItem(null); load() }} onSaved={(it) => { setItems(p => p.map(x => x.id === it.id ? it : x)); setEditItem(null); toast2('Saved') }} onDeleted={() => { setItems(p => p.filter(x => x.id !== editItem.id)); setEditItem(null); toast2('Deleted') }} />}
-      {toast && <div className="toast">{toast}</div>}
+      {!paletteActive && (
+        <button className="fab" onClick={() => { setAddUrl(''); setAddOpen(true) }} aria-label="Add">
+          <Icon name="plus" size={20} />
+        </button>
+      )}
+
+      {addOpen && (
+        <AddWizard
+          initialUrl={addUrl}
+          onClose={() => setAddOpen(false)}
+          onCreated={(it) => {
+            setItems(p => [it, ...p])
+            setAddOpen(false)
+            flash('Added')
+          }}
+        />
+      )}
+
+      {editItem && (
+        <EditSheet
+          item={editItem}
+          onClose={() => setEditItem(null)}
+          onSaved={(it) => {
+            setItems(p => p.map(x => x.id === it.id ? it : x))
+            setEditItem(null)
+            flash('Saved')
+          }}
+          onDeleted={(id) => {
+            setItems(p => p.filter(x => x.id !== id))
+            setEditItem(null)
+            flash('Deleted')
+          }}
+        />
+      )}
+
+      {toast && <div className={`toast ${toastOut ? 'out' : ''}`}><Icon name="check" size={14} />{toast}</div>}
     </div>
+  )
+}
+
+function Home({ items, inputRef, onOpen, onAdd, onPaletteChange }: {
+  items: Item[]
+  inputRef: React.Ref<HTMLInputElement>
+  onOpen: (it: Item) => void
+  onAdd: (q: string) => void
+  onPaletteChange?: (active: boolean) => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const onMove = (e: React.PointerEvent) => {
+    const el = ref.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    el.style.setProperty('--mx', `${e.clientX - r.left}px`)
+    el.style.setProperty('--my', `${e.clientY - r.top}px`)
+  }
+  return (
+    <main className="home" onPointerMove={onMove} ref={ref}>
+      <div className="spotlight" />
+      <Palette items={items} onOpenItem={onOpen} onAdd={onAdd} inputRef={inputRef} onActiveChange={onPaletteChange} />
+    </main>
   )
 }

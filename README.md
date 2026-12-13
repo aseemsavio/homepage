@@ -1,23 +1,23 @@
 # homepage
 
-A snappy homelab homepage/bookmarks app. One Rust binary (Axum) serves the React UI, the REST API, and an MCP server. Minimal, fast, no images — just text and icons (Lucide).
+A snappy homelab homepage and bookmarks app. One Rust binary (Axum) serves the React UI, the REST API, and an MCP server. Minimal, fast, no images: text and Lucide icons only. The interface follows the Spotify design system saved in [DESIGN.md](DESIGN.md): near-black canvas, green functional accent, pill geometry.
 
 ## Stack
 
 - **Backend:** Rust + Axum (single binary, frontend embedded via `rust-embed`)
-  - `GET /` — React SPA
-  - `/api/*` — REST API
-  - `/mcp` — MCP (Streamable HTTP) server
-  - `/auth/*` — OIDC web flow (cookie session)
-  - `/oauth/*` — OAuth 2.1 bridge for MCP clients (Cursor etc.) + dynamic client registration
-  - `/.well-known/*` — OAuth/OIDC discovery
-- **Frontend:** React + Vite + Lucide (system font, CSS variables, dark/light, mobile responsive, autocomplete search, 3-step add wizard)
+  - `GET /`: React SPA
+  - `/api/*`: REST API
+  - `/mcp`: MCP (Streamable HTTP) server
+  - `/auth/*`: OIDC web flow (cookie session)
+  - `/oauth/*`: OAuth 2.1 bridge for MCP clients (Cursor etc.) + dynamic client registration
+  - `/.well-known/*`: OAuth/OIDC discovery
+- **Frontend:** React + Vite + Lucide (system font, CSS variables, dark default with light option, mobile responsive, command palette search, animated 3-step add sheet)
 - **Database:** Postgres 16 (`pg_trgm` + trigram indexes; fuzzy search runs in Rust for typo tolerance)
 - **Auth:** OIDC only. First-class Zitadel; any OIDC provider works. Cookie session for web, Bearer tokens for API/MCP. Admin impersonation via `X-Impersonate-Email` / `-Sub` / `-User-Id`.
 
 ## Model
 
-Top level is `apps` vs `links`: URLs with ≤1 path segment are **apps** (`https://plex.example.com`), deeper paths are **links** (`https://…/auth/login`) — auto-detected, overridable. Items have folders (default `Home`), tags, color/icon, and **multiple links** (e.g. tailscale / direct IP / public), each link with its own label/icon/tags.
+Top level is `apps` vs `links`: URLs with 1 or 0 extra path segments are **apps** (`https://plex.example.com`), deeper paths are **links** (`https://.../auth/login`). Auto-detected, overridable. Items have folders (default `Home`), tags, icon, and **multiple links** (tailscale, direct IP, public), each link with its own label, icon and tags.
 
 ## Local development (Docker)
 
@@ -54,14 +54,14 @@ Then in the console (login `zitadel-admin@zitadel.localhost` / `Password1!`):
 4. Copy `client_id`/`client_secret` into `.env` (`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET`), `docker compose up -d app`
 5. Create users in org `homelab` (verified email + initial password set with no email): `admin@homelab.local`, `user@homelab.local`
 
-> This repo's volumes already contain the completed setup. For a fresh DB, redo steps 1–5 (or use the Management API as done during development).
+> This repo's volumes already contain the completed setup. For a fresh DB, redo steps 1 to 5 (or use the Management API as done during development).
 
-Local test users (first login may ask to change password — that is Zitadel's one-time policy):
+Local test users (first login may ask to change password, which is Zitadel's one-time policy):
 
 | User | Password |
 |---|---|
-| `admin@homelab.local` (admin + impersonation) | `Password1!` → changed to `Password1!New` on first login |
-| `user@homelab.local` | `Password1!` → changed to `Password1!New` on first login |
+| `admin@homelab.local` (admin + impersonation) | `Password1!New` |
+| `user@homelab.local` | `Password1!New` |
 | `zitadel-admin@zitadel.localhost` (console only) | `Password1!` |
 
 ## MCP
@@ -69,8 +69,8 @@ Local test users (first login may ask to change password — that is Zitadel's o
 Point Cursor (or any MCP client) at **http://localhost:3000/mcp**.
 
 - Unauthenticated calls return `401` + `WWW-Authenticate: Bearer resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource"`.
-- `GET /.well-known/oauth-protected-resource` advertises `authorization_servers: ["http://localhost:8080"]`, so clients can talk to Zitadel directly with OIDC tokens (validated via JWKS + `userinfo`, including opaque access tokens).
-- Alternatively clients use the bridge: `POST /oauth/register` (RFC 7591) → `GET /oauth/authorize` (auto-approves when the browser has a homepage session) → `POST /oauth/token`. Tokens from the bridge are accepted on `/mcp` and `/api` alongside Zitadel tokens.
+- `GET /.well-known/oauth-protected-resource` advertises `authorization_servers: ["http://localhost:8080"]`, so clients can talk to Zitadel directly with OIDC tokens (validated via JWKS and `userinfo`, including opaque access tokens).
+- Alternatively clients use the bridge: `POST /oauth/register` (RFC 7591), `GET /oauth/authorize` (auto-approves when the browser has a homepage session), `POST /oauth/token`. Bridge tokens work on `/mcp` and `/api` alongside Zitadel tokens.
 
 Tools: `list_items`, `search_items`, `get_item`, `create_item`, `quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`, `create_folder`, `list_tags`, `get_stats`.
 
@@ -101,14 +101,17 @@ GET    /api/autocomplete?kind=tag|folder|title|url&q=
 GET    /api/stats   GET /api/users (admin)
 ```
 
-Impersonation: admins (`ADMIN_EMAILS` or `is_admin`) send `X-Impersonate-Email` (or `-Sub`/`-User-Id`). The UI exposes this under the account menu; a banner + Exit button appear when active.
+Impersonation: admins (`ADMIN_EMAILS` or `is_admin`) send `X-Impersonate-Email` (or `-Sub`, `-User-Id`). The UI exposes this under the account menu; a banner with an Exit button appears when active.
 
 ## Frontend notes
 
-- Center search bar, autocomplete dropdown under the input (`/api/search`, debounced), Enter opens the best match, arrows navigate, `⌘K`/`/` focuses.
-- Add wizard: (1) paste link → (2) title + icon + link label/tags → (3) details (folder/tags/color). **Create now** after step 2 needs only link + title.
-- Cards: icon tile, title, description, link chips, tags, folder. `•••` hides secondary actions.
-- Dark/light with `data-theme`, persisted in `localStorage`.
+- Home is only a centered search bar. Focusing it opens a command palette over the whole list, so arrow keys can walk every app and link without showing a list on the page.
+- Typing searches titles, links, descriptions and tags through `/api/search` (fuzzy, typo tolerant). Enter opens the active result; with no match, Enter offers to add the query.
+- Library (`/library`) groups items by folder, with tabs for All, Apps and Links. Each type has its own page size (12, 24, 48, All) and page controls.
+- Add sheet: paste link, name it and pick an icon, then optionally set folder, tags and note. Create is available as soon as the link and title exist.
+- Cards show icon, title, note, tags and every link with its label and link tag. The star toggles favorite; the menu holds Open, Copy, Edit and Delete.
+- Dark is the default theme; the toggle in the top bar switches to light and is remembered in `localStorage`.
+- Motion: palette spring and row stagger, active row indicator, card hover lift, staggered card entry, sheet rise, toast slide, reduced-motion support.
 
 ## Without Docker (host binary)
 

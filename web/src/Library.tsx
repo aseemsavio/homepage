@@ -1,0 +1,170 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import { hostOf, type Item } from './api'
+import { ItemCard } from './components'
+import { Icon } from './icons'
+
+const SIZES = [12, 24, 48, 0] as const
+type Size = typeof SIZES[number]
+
+function matches(it: Item, q: string) {
+  if (!q) return true
+  const t = q.toLowerCase()
+  const hay = [
+    it.title,
+    it.description || '',
+    it.folder_name || '',
+    ...it.tags,
+    ...it.links.flatMap(l => [l.url, l.label || '', ...l.tags]),
+  ].join(' ').toLowerCase()
+  return hay.includes(t)
+}
+
+function byFolder(a: Item, b: Item) {
+  return (a.folder_name || 'Home').localeCompare(b.folder_name || 'Home') || a.title.localeCompare(b.title)
+}
+
+export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, onAdd }: {
+  items: Item[]
+  onOpen: (it: Item) => void
+  onEdit: (it: Item) => void
+  onDelete: (it: Item) => void
+  onToggleFav: (it: Item) => void
+  onCopy: (it: Item) => void
+  onAdd: () => void
+}) {
+  const [tab, setTab] = useState<'all' | 'app' | 'link'>('all')
+  const [q, setQ] = useState('')
+  const [sizes, setSizes] = useState<Record<'app' | 'link', Size>>({ app: 12, link: 12 })
+  const [pages, setPages] = useState<Record<'app' | 'link', number>>({ app: 1, link: 1 })
+
+  const allApps = useMemo(() => items.filter(i => i.type === 'app'), [items])
+  const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
+  const apps = useMemo(() => allApps.filter(i => matches(i, q)).sort(byFolder), [allApps, q])
+  const links = useMemo(() => allLinks.filter(i => matches(i, q)).sort(byFolder), [allLinks, q])
+
+  useEffect(() => { setPages({ app: 1, link: 1 }) }, [q, tab, sizes.app, sizes.link])
+
+  const sections: ('app' | 'link')[] = tab === 'all' ? ['app', 'link'] : [tab]
+  const total = apps.length + links.length
+
+  const pageSlice = (list: Item[], t: 'app' | 'link') => {
+    const size = sizes[t]
+    if (!size) return list
+    const start = (pages[t] - 1) * size
+    return list.slice(start, start + size)
+  }
+
+  return (
+    <main className="page">
+      <div className="lib-head">
+        <h1 className="lib-title">Library</h1>
+        <div className="lib-tools">
+          <label className="lib-search">
+            <Icon name="search" size={15} />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Filter" aria-label="Filter library" />
+            {q && (
+              <button className="iconbtn" style={{ width: 20, height: 20 }} onClick={() => setQ('')} aria-label="Clear">
+                <Icon name="x" size={12} />
+              </button>
+            )}
+          </label>
+        </div>
+      </div>
+
+      <div className="tabs" role="tablist" aria-label="Type">
+        {([
+          ['all', 'All', total],
+          ['app', 'Apps', apps.length],
+          ['link', 'Links', links.length],
+        ] as const).map(([key, label, n]) => (
+          <button key={key} role="tab" aria-selected={tab === key} className={`tab ${tab === key ? 'on' : ''}`} onClick={() => setTab(key)}>
+            {label} <i>{n}</i>
+          </button>
+        ))}
+      </div>
+
+      {total === 0 && !q && (
+        <div className="empty">
+          <span className="ring"><Icon name="grid" size={22} /></span>
+          <h3>Nothing yet</h3>
+          <button className="btn primary" onClick={onAdd}><Icon name="plus" size={14} /> Add link</button>
+        </div>
+      )}
+
+      {total === 0 && q && (
+        <div className="empty">
+          <span className="ring"><Icon name="search" size={22} /></span>
+          <h3>No matches</h3>
+          <button className="btn ghost" onClick={() => setQ('')}>Clear</button>
+        </div>
+      )}
+
+      {sections.map(t => {
+        const list = t === 'app' ? apps : links
+        if (total === 0) return null
+        const size = sizes[t]
+        const totalPages = size ? Math.max(1, Math.ceil(list.length / size)) : 1
+        const page = Math.min(pages[t], totalPages)
+        const slice = pageSlice(list, t)
+        const groups: { name: string; items: Item[] }[] = []
+        for (const it of slice) {
+          const name = it.folder_name || 'Home'
+          const g = groups[groups.length - 1]
+          if (g && g.name === name) g.items.push(it)
+          else groups.push({ name, items: [it] })
+        }
+        return (
+          <section className="lib-section" key={t}>
+            <div className="lib-section-head">
+              <h2>{t === 'app' ? 'Apps' : 'Links'} <b>{list.length}</b></h2>
+              <div className="pager">
+                <div className="sizes" role="group" aria-label={`Page size for ${t === 'app' ? 'apps' : 'links'}`}>
+                  {SIZES.map(s => (
+                    <button key={s} className={sizes[t] === s ? 'on' : ''} onClick={() => setSizes(prev => ({ ...prev, [t]: s }))}>
+                      {s === 0 ? 'All' : s}
+                    </button>
+                  ))}
+                </div>
+                <div className="pagenav">
+                  <button disabled={page <= 1} onClick={() => setPages(prev => ({ ...prev, [t]: page - 1 }))} aria-label="Previous page">
+                    <Icon name="chevronLeft" size={14} />
+                  </button>
+                  <span>{page} / {totalPages}</span>
+                  <button disabled={page >= totalPages} onClick={() => setPages(prev => ({ ...prev, [t]: page + 1 }))} aria-label="Next page">
+                    <Icon name="chevron" size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {list.length === 0 && <div className="empty-line">None</div>}
+
+            {groups.map(g => (
+              <div className="folder-block" key={g.name}>
+                <div className="folder-head">
+                  <Icon name="folder" size={12} />
+                  <span className="fname">{g.name}</span>
+                  <span className="fcount">{g.items.length}</span>
+                </div>
+                <div className="grid">
+                  {g.items.map((it, i) => (
+                    <ItemCard
+                      key={it.id}
+                      item={it}
+                      index={i}
+                      onOpen={onOpen}
+                      onEdit={onEdit}
+                      onDelete={onDelete}
+                      onToggleFav={onToggleFav}
+                      onCopy={onCopy}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </section>
+        )
+      })}
+    </main>
+  )
+}

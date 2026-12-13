@@ -77,7 +77,7 @@ async fn call_tool(state: &AppState, auth: crate::auth::AuthUser, name: &str, ar
                 if let Some(d) = &item.description { best = best.max(fuzzy_score(&ql, d) * 0.9); }
                 best = best.max(item.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max));
                 for l in &item.links { best = best.max(fuzzy_score(&ql, &l.url)); if let Some(lb) = &l.label { best = best.max(fuzzy_score(&ql, lb)); } }
-                if ql.is_empty() || best >= 0.45 { scored.push((best, item)); }
+                if ql.is_empty() || best >= 0.55 { scored.push((best, item)); }
             }
             scored.sort_by(|a,b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             scored.truncate(50);
