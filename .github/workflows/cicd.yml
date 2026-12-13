@@ -28,6 +28,19 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # Build web first: the Rust binary embeds web/dist (rust-embed), so
+      # clippy cannot compile until the frontend exists.
+      - name: Web install, typecheck and build
+        working-directory: web
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -35,17 +48,6 @@ jobs:
         run: cargo fmt --check
       - name: Rust clippy
         run: cargo clippy --all-targets -- -D warnings
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Web install, typecheck and build
-        working-directory: web
-        run: |
-          npm ci
-          npx tsc --noEmit
-          npm run build
 
   test:
     name: Test
@@ -108,7 +110,7 @@ jobs:
           echo "amd64 uncompressed size: $size bytes"
           test "$size" -le 10485760
       - name: Trivy scan
-        uses: aquasecurity/trivy-action@0.24.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: homepage:ci
           format: table
