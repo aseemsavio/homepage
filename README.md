@@ -71,6 +71,19 @@ docker run --rm -p 3001:3000 -e DISABLE_AUTH=true \
 `DISABLE_AUTH=true` gives you a dev user with no IdP. Never use it in
 production.
 
+## Releases
+
+Every merge to `master` cuts the next patch release automatically
+(`0.0.1`, `0.0.2`, ...; `workflow_dispatch` can bump minor/major). CI builds
+`linux/amd64` and `linux/arm64` natively in parallel (no QEMU), smoke-tests the
+image, scans it with Trivy, enforces the 10 MiB limit, then publishes
+`ghcr.io/aseemsavio/linq:<version>` and `:latest` with a GitHub release whose
+summary is generated from the merged pull requests.
+
+```bash
+docker pull ghcr.io/aseemsavio/linq:latest
+```
+
 ## Production
 
 ```bash
