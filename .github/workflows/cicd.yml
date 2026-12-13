@@ -1,0 +1,303 @@
+name: CI/CD
+
+# One build: the Docker image is compiled exactly once per architecture.
+# fmt + unit tests run inside the builder stage (release artifacts reused),
+# then the container smoke test runs against that same built image.
+# Master merges cut a patch release: 0.0.1, 0.0.2, ... (see version job).
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump (default patch)"
+        required: true
+        default: "patch"
+        type: choice
+        options: [patch, minor, major]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.semver.outputs.version }}
+      git_tag: ${{ steps.semver.outputs.git_tag }}
+      is_release: ${{ steps.semver.outputs.is_release }}
+      create_tag: ${{ steps.semver.outputs.create_tag }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute next version
+        id: semver
+        env:
+          BUMP: ${{ github.event.inputs.bump || 'patch' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git fetch --tags origin || true
+
+          existing="$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
+          latest="$(git tag --list 'v*.*.*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
+          short_sha="$(git rev-parse --short HEAD)"
+          branch="$(echo "${REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
+
+          is_release=false
+          git_tag=""
+          create_tag=false
+
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            base="${latest#v}"; [ -z "${base}" ] && base="0.0.1"
+            version="${base}-pr.${PR_NUMBER}.${short_sha}"
+          elif [ -n "${existing}" ]; then
+            version="${existing#v}"
+            git_tag="${existing}"
+            is_release=true
+          elif [ "${REF_NAME}" = "master" ]; then
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            major="${major:-0}"; minor="${minor:-0}"; patch="${patch:-0}"
+            case "${BUMP}" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              *) patch=$((patch + 1)) ;;
+            esac
+            version="${major}.${minor}.${patch}"
+            git_tag="v${version}"
+            is_release=true
+            create_tag=true
+          else
+            base="${latest#v}"; [ -z "${base}" ] && base="0.0.1"
+            version="${base}-${branch}.${short_sha}"
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "git_tag=${git_tag}" >> "$GITHUB_OUTPUT"
+          echo "is_release=${is_release}" >> "$GITHUB_OUTPUT"
+          echo "create_tag=${create_tag}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${version} (tag: ${git_tag:-none}, release: ${is_release})"
+
+      - name: Create and push git tag
+        if: steps.semver.outputs.create_tag == 'true'
+        env:
+          GIT_TAG: ${{ steps.semver.outputs.git_tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "${GIT_TAG}"
+          git push origin "${GIT_TAG}"
+
+  build:
+    name: Build once, smoke test
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.buildrel.outputs.digest }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: linq
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d linq"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      IS_RELEASE: ${{ needs.version.outputs.is_release }}
+      VERSION_VALUE: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: env.IS_RELEASE == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # PRs: build amd64 once, load it, and smoke-test below. No push.
+      - name: Build image (PR, amd64, load only)
+        if: env.IS_RELEASE != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          platforms: linux/amd64
+          tags: linq:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.title=linq
+            org.opencontainers.image.version=${{ env.VERSION_VALUE }}
+
+      # Releases: the same single build, multi-arch, pushed by digest.
+      - name: Build and push image (release, multi-arch)
+        if: env.IS_RELEASE == 'true'
+        id: buildrel
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          push-by-digest: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          sbom: true
+          provenance: true
+          labels: |
+            org.opencontainers.image.title=linq
+            org.opencontainers.image.description=Homelab homepage and bookmarks manager (single Rust binary, MCP server)
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION_VALUE }}
+            org.opencontainers.image.licenses=MIT
+
+      - name: Tag release in registry (version + latest from digest)
+        if: env.IS_RELEASE == 'true'
+        env:
+          DIGEST: ${{ steps.buildrel.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create             -t "${IMAGE}:${VERSION_VALUE}"             -t "${IMAGE}:latest"             "${IMAGE}@${DIGEST}"
+          echo "Tagged ${IMAGE}:${VERSION_VALUE} and ${IMAGE}:latest -> ${DIGEST}"
+
+      - name: Pull release digest for smoke tests (no rebuild)
+        if: env.IS_RELEASE == 'true'
+        env:
+          DIGEST: ${{ steps.buildrel.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "${IMAGE}@${DIGEST}" >/dev/null
+          docker tag "${IMAGE}@${DIGEST}" linq:ci
+          # Also tag the release version + latest in the local daemon for the size gate.
+          docker tag "${IMAGE}@${DIGEST}" "${IMAGE}:${VERSION_VALUE}"
+          docker tag "${IMAGE}@${DIGEST}" "${IMAGE}:latest"
+
+      - name: Start app (DISABLE_AUTH, non-root, read-only)
+        run: |
+          docker run -d --name linq-ci --network host \
+            --user 10001:10001 --read-only --cap-drop ALL \
+            -e DISABLE_AUTH=true \
+            -e BIND_ADDR=0.0.0.0:3000 \
+            -e PUBLIC_ORIGIN=http://localhost:3000 \
+            -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/linq \
+            -e SESSION_SECRET=ci-smoke-secret-at-least-16-chars \
+            -e LOG_FORMAT=json \
+            linq:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/healthz >/dev/null; then echo "healthy"; break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:3000/healthz
+          docker exec linq-ci /linq healthcheck && echo "binary healthcheck ok"
+          docker image inspect linq:ci --format 'User={{.Config.User}} Size={{.Size}}'
+
+      - name: Integration smoke (API, MCP, OAuth bridge, security)
+        run: python3 tests/smoke.py
+
+      - name: Assert JSON logs and metrics
+        run: |
+          docker logs linq-ci > /tmp/app.log 2>&1 || true
+          grep -m1 '"trace_id"' /tmp/app.log
+          grep -m1 '"request_id"' /tmp/app.log
+          curl -fsS http://localhost:3000/metrics | grep -E 'http_requests_total|items_created_total|mcp_tool_calls_total'
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs --tail 300 linq-ci || true
+
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: linq:ci
+          format: table
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+
+      - name: Image size gate (<= 10 MiB, PR image)
+        if: env.IS_RELEASE != 'true'
+        run: |
+          size=$(docker image inspect linq:ci --format '{{.Size}}')
+          echo "amd64 uncompressed size: $size bytes"
+          test "$size" -le 10485760
+
+      - name: Image size gate per architecture (<= 10 MiB, release)
+        if: env.IS_RELEASE == 'true'
+        env:
+          DIGEST: ${{ steps.buildrel.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for arch in linux/amd64 linux/arm64; do
+            docker pull --platform "$arch" "$IMAGE@$DIGEST" >/dev/null
+            size=$(docker image inspect --platform "$arch" "$IMAGE@$DIGEST" --format '{{.Size}}')
+            echo "$arch size=$size digest=$DIGEST"
+            docker image inspect --platform "$arch" "$IMAGE@$DIGEST" --format 'User={{.Config.User}} Arch={{.Architecture}}'
+            test "$size" -le 10485760
+          done
+
+  release:
+    name: GitHub release with summary
+    needs: [version, build]
+    if: needs.version.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Create GitHub release (auto-generated summary of changes)
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ needs.version.outputs.git_tag }}
+          name: linq ${{ needs.version.outputs.git_tag }}
+          generate_release_notes: true
+          body: |
+            ## linq ${{ needs.version.outputs.git_tag }}
+
+            Public image (linux/amd64 + linux/arm64):
+
+            ```bash
+            docker pull ${{ env.IMAGE }}:${{ needs.version.outputs.version }}
+            docker pull ${{ env.IMAGE }}:latest
+            ```
+
+            Digest: `${{ needs.build.outputs.digest }}`
+
+            Built once by CI (fmt + unit tests inside the image build), smoke-tested as a container, Trivy-scanned, and gated at <= 10 MiB per architecture.

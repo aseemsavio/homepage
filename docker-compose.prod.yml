@@ -1,0 +1,19 @@
+# Production override: app + Postgres only, your own IdP and TLS reverse proxy in front.
+# Usage:  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Set a real SESSION_SECRET, a strong POSTGRES_PASSWORD via .env/secret manager,
+# PUBLIC_ORIGIN=https://your-host, COOKIE_SECURE=true, and put TLS termination in
+# front (Caddy/nginx/Traefik). Postgres is bound to loopback only.
+services:
+  app:
+    environment:
+      APP_ENV: "production"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN to your https origin}"
+      COOKIE_SECURE: "true"
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: !override
+      db:
+        condition: service_healthy
+  zitadel:
+    profiles:
+      - never

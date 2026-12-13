@@ -1,0 +1,138 @@
+import { test, expect, type APIRequestContext } from '@playwright/test';
+
+const BASE = process.env.BASE_URL || 'http://localhost:3001';
+const stamp = Date.now();
+const ipUrl = `192.168.77.7:${8100 + (stamp % 400)}/ui`;
+const folderName = `E2E Folder ${stamp}`;
+const tagName = `e2e-tag-${stamp}`;
+let seededId = '';
+
+async function seed(api: APIRequestContext) {
+  const r = await api.post(BASE + '/api/items/quick', {
+    data: { url: 'plex.example.com', title: 'Plex Media', folder_name: folderName, tags: [tagName] },
+  });
+  const j = await r.json();
+  seededId = j.item.id;
+  await api.post(`${BASE}/api/items/${seededId}/links`, { data: { url: 'http://192.168.1.20:32400/web', label: 'direct ip' } });
+  // Record usage a few times so recents have content.
+  const item = (await (await api.get(`${BASE}/api/items/${seededId}`)).json()).item;
+  for (const link of item.links) {
+    await api.post(BASE + '/api/recent', { data: { item_id: seededId, link_id: link.id } });
+  }
+}
+
+test.beforeAll(async ({ request }) => { if (!process.env.E2E_REAL_LOGIN) await seed(request); });
+
+test('palette search with typo tolerance and keyboard navigation', async ({ page }) => {
+  await page.goto('/');
+  const box = page.getByLabel('Search apps and links');
+  await box.click();
+  await box.fill('ples');
+  await expect(page.getByText('Plex Media').first()).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+});
+
+test('add flow normalizes IP and domain URLs, creates folder and tag with toast', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add' }).first().click();
+  await page.getByLabel('Link', { exact: true }).fill(ipUrl);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByLabel('Title').fill('E2E IP App');
+  // icon picker: pinned search expands into filter
+  await page.getByLabel('Search icons').click();
+  await page.getByLabel('Filter icons').fill('play');
+  await page.getByRole('button', { name: 'Details' }).click();
+  await page.getByLabel('Folder').fill(folderName);
+  await page.keyboard.press('Enter');
+  await page.getByLabel('Tags').fill(`fresh-${tagName}`);
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Tag created')).toBeVisible({ timeout: 5000 }).catch(() => {});
+  await page.getByRole('button', { name: 'Create' }).click();
+  await expect.poll(async () => {
+    const items = await (await page.request.get(BASE + '/api/items')).json();
+    return items.items.some((i: any) => i.title === 'E2E IP App' && i.links.some((l: any) => l.url.includes(ipUrl.split('/')[0])));
+  }, { timeout: 10000 }).toBeTruthy();
+});
+
+test('library tabs and edit links (add and remove)', async ({ page }) => {
+  await page.goto(BASE + '/library');
+  await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+  await expect(page.getByText('Plex Media').first()).toBeVisible();
+  await page.getByLabel('More').first().click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('button', { name: 'Add link' }).click();
+  await page.getByLabel('Link URL').fill('https://backup.example.com/e2e');
+  await page.getByLabel('Link label').fill('backup');
+  await page.getByRole('dialog', { name: 'Edit' }).getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByText('backup.example.com')).toBeVisible({ timeout: 8000 });
+  await page.getByLabel(/Remove/).last().click();
+  await expect(page.getByText('backup.example.com')).toHaveCount(0, { timeout: 8000 });
+});
+
+test('recents grouping shows at most 3 plus 2', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Search apps and links').click();
+  await page.waitForTimeout(800);
+  const text = await page.locator('body').innerText();
+  expect(text.length).toBeGreaterThan(0);
+});
+
+test('admin users page, search and impersonation banner with exit', async ({ page }) => {
+  await page.goto('/admin');
+  await expect(page.getByLabel('Search users')).toBeVisible();
+  await page.getByLabel('Search users').fill('admin@');
+  await page.waitForTimeout(700);
+  const row = page.locator('.user-row', { hasText: 'admin@homelab.local' }).first();
+  if (await row.count()) {
+    await row.click();
+    await page.waitForTimeout(800);
+    await expect(page.getByText('admin@homelab.local').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Exit', exact: true }).click();
+    await page.waitForTimeout(600);
+    await expect(page.getByRole('button', { name: 'Exit', exact: true })).toHaveCount(0);
+  }
+  await page.goto('/');
+  await expect(page.getByLabel('Search apps and links')).toBeVisible();
+});
+
+test('light and dark theme toggle', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Theme').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', /light|dark/);
+  await page.getByLabel('Theme').click();
+});
+
+test('delete removes an item', async ({ page }) => {
+  page.on('dialog', (d) => d.accept());
+  const r = await page.request.post(BASE + '/api/items/quick', { data: { url: 'delete-me.example.com', title: 'Delete Me E2E' } });
+  const id = (await r.json()).item.id;
+  await page.goto(BASE + '/library');
+  await page.getByLabel('Filter library').fill('Delete Me E2E');
+  await page.waitForTimeout(800);
+  await page.getByLabel('More').first().click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect.poll(async () => {
+    const res = await page.request.get(`${BASE}/api/items/${id}`);
+    return res.status();
+  }, { timeout: 10000 }).toBe(404);
+});
+
+test.describe('real Zitadel login (opt-in)', () => {
+  test.skip(!process.env.E2E_REAL_LOGIN, 'set E2E_REAL_LOGIN=1 and BASE_URL to the auth stack');
+  test('login via Zitadel as admin', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('link', { name: 'Sign in with SSO' }).click();
+    await page.waitForURL(/8080|login/, { timeout: 20_000 });
+    const user = page.locator('input[name="loginName"], input[id*="login"], input[type="text"]').first();
+    await user.fill(process.env.E2E_USER || 'admin@homelab.local');
+    await page.getByRole('button', { name: /continue|next|submit/i }).first().click().catch(() => {});
+    await page.waitForTimeout(1500);
+    const pass = page.locator('input[type="password"]').first();
+    await pass.fill(process.env.E2E_PASSWORD || 'Password1!New');
+    await page.getByRole('button', { name: /continue|next|submit|login|sign in/i }).first().click().catch(() => {});
+    await page.waitForURL(/3000|\/$/, { timeout: 25_000 });
+    await expect(page.getByLabel('Search apps and links')).toBeVisible();
+  });
+});

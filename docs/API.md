@@ -1,0 +1,58 @@
+# API, MCP and ops endpoints
+
+Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
+(Zitadel/JWT or opaque, or bridge JWTs) for API and MCP. See [AUTH.md](AUTH.md).
+
+## REST (`/api/*`)
+
+```
+GET    /api/me                                   # current/effective user, impersonation state
+GET    /api/users?q=                             # admin only (403 otherwise)
+GET    /api/items?folder=&type=app|link&tag=&favorite=
+GET    /api/items/{id}
+POST   /api/items          {title, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, links?: [{url,label?,icon?,tags?}], url?}
+POST   /api/items/quick    {url, title?, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, link_label?, link_icon?, link_tags?}
+PATCH  /api/items/{id}
+DELETE /api/items/{id}
+POST   /api/items/{id}/links          {url, label?, icon?, tags?}
+DELETE /api/items/{id}/links/{link_id}
+GET    /api/folders  POST /api/folders  DELETE /api/folders/{id}   # Home folder cannot be deleted
+GET    /api/tags     POST /api/tags      # response includes created: true|false
+GET    /api/recent                       # UI only: 3 most used + 2 last used items (all their links)
+POST   /api/recent                       {item_id, link_id}
+GET    /api/search?q=                    # typo-tolerant, all fields
+GET    /api/autocomplete?kind=tag|folder|title|url&q=
+GET    /api/stats
+GET    /api/healthz
+```
+
+URLs are normalized on every write (IP/localhost/IPv6 to `http://`, else
+`https://`, schemes preserved). Errors are JSON `{error, error_description}`;
+500s are generic (`internal server error`) with details only in server logs.
+
+Impersonation: admins send `X-Impersonate-Email` (or `-Sub`, `-User-Id`);
+the `/admin` Users page does this from the UI with a banner and Exit.
+
+## MCP (`POST /mcp`, Streamable HTTP)
+
+Unauthenticated calls return `401` with
+`WWW-Authenticate: Bearer resource_metadata="{PUBLIC_ORIGIN}/.well-known/oauth-protected-resource"`.
+
+Tools: `list_items`, `search_items`, `get_item`, `create_item`,
+`quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`,
+`create_folder`, `list_tags`, `get_stats`. Recents are intentionally not
+exposed to MCP.
+
+Discovery: `/.well-known/oauth-protected-resource` (advertises the bridge as authorization server),
+`/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`.
+Bridge registration/consent/token flow: see [AUTH.md](AUTH.md).
+
+## Ops endpoints
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `GET /healthz` | none | Liveness. Plain `ok` |
+| `GET /readyz` | none | Readiness: `SELECT 1` against Postgres (2s timeout), 503 when down |
+| `GET /metrics` | optional `METRICS_TOKEN` bearer | Prometheus text. See PRODUCTION.md for series |
+| `GET /robots.txt` | none | `Disallow: /` (private app) |
+| `linq healthcheck` | n/a | Subcommand used by Docker `HEALTHCHECK` (std TCP probe of `/healthz`) |
