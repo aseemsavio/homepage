@@ -1,145 +1,165 @@
 # homepage
 
-A snappy homelab homepage and bookmarks app. One Rust binary (Axum) serves the React UI, the REST API, and an MCP server. Minimal, fast, no images: text and Lucide icons only. The interface follows the Spotify design system saved in [DESIGN.md](DESIGN.md): near-black canvas, green functional accent, pill geometry.
+[![CI/CD](https://github.com/aseemsavio/homepage/actions/workflows/cicd.yml/badge.svg)](https://github.com/aseemsavio/homepage/actions/workflows/cicd.yml)
 
-## Stack
+A homelab homepage and bookmarks manager in **one static Rust binary**
+(~7.4 MiB scratch image). It serves the React UI, a REST API, and an MCP
+server for AI clients. No images in the UI: text and Lucide icons only.
+Dark by default, light on toggle, mobile responsive.
 
-- **Backend:** Rust + Axum (single binary, frontend embedded via `rust-embed`)
-  - `GET /`: React SPA
-  - `/api/*`: REST API
-  - `/mcp`: MCP (Streamable HTTP) server
-  - `/auth/*`: OIDC web flow (cookie session)
-  - `/oauth/*`: OAuth 2.1 bridge for MCP clients (Cursor etc.) + dynamic client registration
-  - `/.well-known/*`: OAuth/OIDC discovery
-- **Frontend:** React + Vite + Lucide (system font, CSS variables, dark default with light option, mobile responsive, command palette search, animated 3-step add sheet)
-- **Database:** Postgres 16 (`pg_trgm` + trigram indexes; fuzzy search runs in Rust for typo tolerance)
-- **Auth:** OIDC only. First-class Zitadel; any OIDC provider works. Cookie session for web, Bearer tokens for API/MCP. Admin impersonation via `X-Impersonate-Email` / `-Sub` / `-User-Id`.
+![Home recents, dark](docs/assets/home-recents-dark.png)
 
-## Model
+Home is a command palette. Empty focus shows your **3 most used + 2 last
+used** items (every link inside each). Typing searches everything with typo
+tolerance. Up/Down move between items, Left/Right choose a link, Enter opens
+it and records the usage.
 
-Top level is `apps` vs `links`: URLs with 1 or 0 extra path segments are **apps** (`https://plex.example.com`), deeper paths are **links** (`https://.../auth/login`). Auto-detected, overridable. Items have folders (default `Home`), tags, icon, and **multiple links** (tailscale, direct IP, public), each link with its own label, icon and tags.
+![Search, dark](docs/assets/home-search-dark.png)
 
-## Local development (Docker)
+![Library, dark](docs/assets/library-dark.png)
+
+## Quickstart (Docker, local Zitadel)
+
+You need: Docker with Compose. That is all.
 
 ```bash
-cp .env.example .env   # fill OIDC client id/secret after Zitadel setup (below)
+git clone https://github.com/aseemsavio/homepage.git
+cd homepage
+cp .env.example .env
 docker compose up -d --build
-curl http://localhost:3000/api/healthz
+curl http://localhost:3000/healthz        # ok
 ```
-
-Services:
 
 | URL | What |
 |---|---|
-| http://localhost:3000 | **App** (UI + `/api` + `/mcp`) |
-| http://localhost:8080/ui/console | Zitadel console |
-| http://localhost:8080 | Zitadel OIDC issuer |
-| `postgres://postgres:postgres@localhost:5432` | Postgres (`homepage` + `zitadel` DBs) |
+| http://localhost:3000 | homepage |
+| http://localhost:8080/ui/console | Zitadel console (bundled IdP) |
+| `postgres://postgres:postgres@localhost:5432` | Postgres (loopback only) |
 
-Volumes persist: `pgdata` (all data) + `zitadelcerts`.
+### 1. Create the OIDC app in Zitadel (one time)
 
-### Zitadel setup
+Open the console and sign in as `zitadel-admin@zitadel.localhost` /
+`Password1!` (local dev only). Then:
+
+1. Create organization `homelab` (primary domain `homelab.local`).
+2. Create project `homepage`.
+3. Add an OIDC application `homepage-web`: response type **Code**, PKCE on,
+   grant types `authorization_code` + `refresh_token`.
+   Redirect URIs:
+   `http://localhost:3000/auth/callback` and
+   `http://localhost:3000/oauth/callback`
+4. Copy the client id/secret into `.env`
+   (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`), then `docker compose up -d app`.
+5. In org `homelab`, create users with a **verified** email, e.g.
+   `admin@homelab.local` and `user@homelab.local`, password `Password1!New`
+   (set "change password on first login" off for local convenience).
+6. Put the admin's email in `ADMIN_EMAILS` in `.env` and restart the app.
+
+Sign in from the app with **Sign in with SSO**. Full details and alternatives
+(any OIDC provider works): [docs/AUTH.md](docs/AUTH.md).
+
+> Data persists in the `pgdata` volume. Schema is versioned sqlx migrations,
+> applied automatically at startup.
+
+### No-login smoke mode (local only)
 
 ```bash
-./scripts/setup-zitadel.sh   # waits for Zitadel, prints the console steps
+docker run --rm -p 3001:3000 -e DISABLE_AUTH=true \
+  -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/homepage homepage:local
 ```
 
-Then in the console (login `zitadel-admin@zitadel.localhost` / `Password1!`):
+`DISABLE_AUTH=true` gives you a dev user with no IdP. Never use it in
+production.
 
-1. Create org `homelab` (primary domain `homelab.local`)
-2. Create project `homepage`
-3. Create OIDC app `homepage-web` (Code + PKCE, `dev_mode` on for local `http`):
-   - Redirect URIs: `http://localhost:3000/auth/callback`, `http://localhost:3000/oauth/callback`, `http://localhost:3080/auth/callback`, `http://localhost:3080/oauth/callback`
-   - Response types: `Code` only; Grant types: `Authorization Code`, `Refresh Token`
-4. Copy `client_id`/`client_secret` into `.env` (`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET`), `docker compose up -d app`
-5. Create users in org `homelab` (verified email + initial password set with no email): `admin@homelab.local`, `user@homelab.local`
+## Production
 
-> This repo's volumes already contain the completed setup. For a fresh DB, redo steps 1 to 5 (or use the Management API as done during development).
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
 
-Local test users (first login may ask to change password, which is Zitadel's one-time policy):
+Put a TLS reverse proxy in front, set `PUBLIC_ORIGIN=https://…`,
+`COOKIE_SECURE=true` and a long random `SESSION_SECRET` (startup refuses
+placeholders). The image runs as UID 10001, read-only, and ships from GHCR
+as `ghcr.io/aseemsavio/homepage` for `linux/amd64` and `linux/arm64`.
+Step-by-step: [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
-| User | Password |
-|---|---|
-| `admin@homelab.local` (admin + impersonation) | `Password1!New` |
-| `user@homelab.local` | `Password1!New` |
-| `zitadel-admin@zitadel.localhost` (console only) | `Password1!` |
+## Features
+
+- **Palette home** with recents grouping (3 + 2), full keyboard flow, and
+  typo-tolerant search across titles, notes, folders, tags, link URLs,
+  labels and link tags.
+- **Library** with All/Apps/Links tabs, folder sections, per-type pagination.
+- **Items with many links**: primary badge, direct-IP/VPN/public variants,
+  each with label, icon and tags. Add/remove links in Edit.
+- **Add flow** in three steps (link, name it, details). Folder and tag
+  creation on Enter, with a `Tag created` toast. Icon picker with pinned
+  search-to-filter button.
+- **URL normalization everywhere**: IPs, localhost and IPv6 get `http://`,
+  domains get `https://`, existing schemes preserved.
+- **Admin page** at `/admin`: user search and impersonation with banner,
+  Exit, and audit logging. Non-admins get 403.
+- **MCP server** at `/mcp` for Cursor-style clients (see below).
+- Dark default with light option, reduced-motion support, 390px mobile layout.
+
+![Add, dark](docs/assets/add-dark.png)
+
+![Edit links, dark](docs/assets/edit-links-dark.png)
+
+![Admin users, dark](docs/assets/admin-users-dark.png)
+
+![Impersonation banner, dark](docs/assets/impersonation-banner-dark.png)
+
+![Home, light](docs/assets/home-recents-light.png)
+
+![Library mobile, dark](docs/assets/library-mobile-dark.png)
+
+## Why OIDC, not built-in accounts?
+
+homepage stores **no passwords**. Identity is delegated to your OIDC
+provider (bundled Zitadel locally, or Keycloak/Authentik/Google/etc. by
+changing env vars). You get MFA/passkeys, lockout and recovery from the IdP,
+and freedom to swap providers without touching this app. Roles are simple:
+**user** (own data) and **admin** (via `ADMIN_EMAILS` or an exact
+`OIDC_ADMIN_ROLES` role; can impersonate, audited). Details:
+[docs/AUTH.md](docs/AUTH.md).
 
 ## MCP
 
-Point Cursor (or any MCP client) at **http://localhost:3000/mcp**.
+Point your MCP client at `http://localhost:3000/mcp`. Unauthenticated calls
+return 401 with a `WWW-Authenticate` pointer to discovery. Clients can use
+IdP tokens directly, or the built-in OAuth bridge (`/oauth/register`,
+consent screen, `/oauth/token`) with PKCE and strict redirect rules.
 
-- Unauthenticated calls return `401` + `WWW-Authenticate: Bearer resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource"`.
-- `GET /.well-known/oauth-protected-resource` advertises `authorization_servers: ["http://localhost:8080"]`, so clients can talk to Zitadel directly with OIDC tokens (validated via JWKS and `userinfo`, including opaque access tokens).
-- Alternatively clients use the bridge: `POST /oauth/register` (RFC 7591), `GET /oauth/authorize` (auto-approves when the browser has a homepage session), `POST /oauth/token`. Bridge tokens work on `/mcp` and `/api` alongside Zitadel tokens.
-
-Tools: `list_items`, `search_items`, `get_item`, `create_item`, `quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`, `create_folder`, `list_tags`, `get_stats`.
-
-Quick check:
+Tools: `list_items`, `search_items`, `get_item`, `create_item`,
+`quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`,
+`create_folder`, `list_tags`, `get_stats`. Recents stay UI-only.
 
 ```bash
 curl -X POST http://localhost:3000/mcp -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
-# 401 without a token (expected). With a Bearer token or session cookie it returns serverInfo.
 ```
 
-## API (same auth as MCP)
+## Ops in one paragraph
 
-```
-GET    /api/me
-GET    /api/items?folder=&type=app|link&tag=&favorite=
-GET    /api/items/{id}
-POST   /api/items          {title, description?, icon?, type?, folder_id?|folder_name?, tags?, links?: [{url,label?,icon?,tags?}], url?}
-POST   /api/items/quick    {url, title?, description?, icon?, type?, folder_name?, tags?, link_label?, link_icon?, link_tags?}
-PATCH  /api/items/{id}
-DELETE /api/items/{id}
-POST   /api/items/{id}/links          {url, label?, icon?, tags?}
-DELETE /api/items/{id}/links/{link_id}
-GET    /api/folders  POST /api/folders  DELETE /api/folders/{id}
-GET    /api/tags     POST /api/tags
-GET    /api/recent            # 3 most used + 2 last used links (UI only)
-POST   /api/recent            {item_id, link_id}
-GET    /api/search?q=plx     # typo-tolerant across title, description, folder, tags, links and link labels/tags
-GET    /api/autocomplete?kind=tag|folder|title|url&q=
-GET    /api/stats   GET /api/users?q= (admin)
-```
+JSON logs with request/trace ids (`LOG_FORMAT=pretty` locally), Prometheus
+`/metrics` with matched-route metrics, optional OTLP tracing
+(`OTEL_EXPORTER_OTLP_ENDPOINT`), `/healthz` + `/readyz`, security headers,
+Origin checks, rate limits with `429 + Retry-After`, graceful SIGTERM
+shutdown, and a `homepage healthcheck` probe for Docker. Every variable:
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md). API reference:
+[docs/API.md](docs/API.md).
 
-Impersonation: admins (`ADMIN_EMAILS` or `is_admin`) send `X-Impersonate-Email` (or `-Sub`, `-User-Id`). The UI has an admin-only Users page at `/admin` with user search and a list; selecting a user starts impersonation, with a banner and Exit button shown while active. The account menu links to that page for admins.
-
-## Frontend notes
-
-- Home is only a centered search bar. Focusing it shows recent links, not the full list. Typing searches titles, links, descriptions and tags through `/api/search` (fuzzy, typo tolerant). Enter opens the active result; with no match, Enter offers to add the query.
-- Recent rows list every link inside each item, grouped as Most used (3) and Recent (2), with no more. Up and Down move between items, Left and Right choose the link, Enter opens it. Opening any link (palette, card chip, menu) records it through `/api/recent` and increments its access count. MCP has no access to recents.
-- URLs are normalized on save: IP addresses and localhost get `http://`, everything else gets `https://`, existing schemes are preserved. This applies to the UI and MCP. The database always stores a scheme.
-- Library (`/library`) groups items by folder, with tabs for All, Apps and Links. Each type has its own page size (12, 24, 48, All) and page controls.
-- Add sheet: paste link, name it and pick an icon, then optionally set folder, tags and note. Create is available as soon as the link and title exist.
-- The icon picker keeps a search button at its leading edge. It expands into a filter field and matching icons animate in.
-- Folder and tag fields create the missing value on Enter (or from the Create row), keep it in the field, and add it to the menu. Tags commit as a comma separated token and show a Tag created toast when the backend actually creates one.
-- Edit shows links as clear rows with a Primary badge, a trash button, and one Add link trigger that opens an inline URL, label and tags form.
-- Cards show icon, title, note, tags and every link with its label and link tag. The star toggles favorite; the menu holds Open, Copy, Edit and Delete.
-- Dark is the default theme; the toggle in the top bar switches to light and is remembered in `localStorage`.
-- Motion: palette spring and row stagger, active row indicator, card hover lift, staggered card entry, sheet rise, toast slide, reduced-motion support.
-
-## Without Docker (host binary)
+## Development
 
 ```bash
-npm --prefix web install && npm --prefix web run build   # builds web/dist (embedded)
-cargo build --release
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/homepage \
-OIDC_ISSUER=http://localhost:8080 \
-OIDC_CLIENT_ID=… OIDC_CLIENT_SECRET=… \
-./target/release/homepage
-# Set DISABLE_AUTH=true to bypass OIDC locally (dev user, smoke tests only).
+npm --prefix web ci && npm --prefix web run build   # frontend is embedded at compile time
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+docker build -t homepage:local .                    # scratch image, ~7.4 MiB
+BASE_URL=http://localhost:3001 python3 tests/smoke.py
 ```
 
-## Environment
+Date/time handling uses the maintained `time` crate. The previously flagged
+unmaintained `chrono` dependency was removed entirely (`cargo audit` is clean).
 
-| Var | Purpose |
-|---|---|
-| `DATABASE_URL` | Postgres connection string |
-| `BIND_ADDR` / `PUBLIC_ORIGIN` | Listen address / canonical origin |
-| `OIDC_ISSUER` | Browser-facing OIDC issuer (must match discovery `iss`) |
-| `OIDC_ISSUER_INTERNAL` | Server-side issuer inside Docker (`http://zitadel:8080`); empty on host runs |
-| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` / `OIDC_REDIRECT_URI` / `OIDC_SCOPES` | OIDC app config |
-| `SESSION_SECRET` | Signs the web session cookie and MCP bridge JWTs |
-| `ADMIN_EMAILS` | Comma-separated admin emails (impersonation) |
-| `COOKIE_SECURE` / `DISABLE_AUTH` | Cookie `Secure` flag / dev bypass (smoke tests only) |
+Agent/contributor guidance: [AGENTS.md](AGENTS.md). Design system: [DESIGN.md](DESIGN.md).
+License: MIT ([LICENSE](LICENSE)). Security reporting: [SECURITY.md](SECURITY.md).

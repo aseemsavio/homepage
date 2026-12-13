@@ -1,0 +1,237 @@
+name: CI/CD
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/homepage
+  IMAGE: ghcr.io/${{ github.repository_owner }}/homepage
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Rust format
+        run: cargo fmt --check
+      - name: Rust clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Web install, typecheck and build
+        working-directory: web
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: homepage
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d homepage"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web (embedded into the binary)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Cargo test
+        run: cargo test
+      - name: Cargo audit (informational)
+        continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked || true
+          cargo audit || true
+
+  build:
+    name: Build (smoke image)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Build amd64 image for smoke tests
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: homepage:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64
+      - name: Image size gate (<= 10 MiB)
+        run: |
+          size=$(docker image inspect homepage:ci --format '{{.Size}}')
+          echo "amd64 uncompressed size: $size bytes"
+          test "$size" -le 10485760
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: homepage:ci
+          format: table
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+
+  smoke:
+    name: Container smoke test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    needs: [lint, test]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: homepage
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d homepage"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Build amd64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: homepage:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64
+      - name: Start app (DISABLE_AUTH, non-root, read-only)
+        run: |
+          docker run -d --name homepage-ci --network host \
+            --user 10001:10001 --read-only --cap-drop ALL \
+            -e DISABLE_AUTH=true \
+            -e BIND_ADDR=0.0.0.0:3000 \
+            -e PUBLIC_ORIGIN=http://localhost:3000 \
+            -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/homepage \
+            -e SESSION_SECRET=ci-smoke-secret-at-least-16-chars \
+            -e RATE_LIMIT_SEARCH_PER_MIN=10 \
+            -e LOG_FORMAT=json \
+            homepage:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/healthz >/dev/null; then echo "healthy"; break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:3000/healthz
+          docker exec homepage-ci /homepage healthcheck && echo "binary healthcheck ok"
+          docker image inspect homepage:ci --format 'User={{.Config.User}} Size={{.Size}}'
+      - name: Integration smoke (API, MCP, OAuth bridge, security)
+        run: python3 tests/smoke.py
+      - name: Assert JSON logs and metrics
+        run: |
+          docker logs homepage-ci > /tmp/app.log 2>&1 || true
+          grep -m1 '"trace_id"' /tmp/app.log
+          grep -m1 '"request_id"' /tmp/app.log
+          curl -fsS http://localhost:3000/metrics | grep -E 'http_requests_total|items_created_total|mcp_tool_calls_total'
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs --tail 300 homepage-ci || true
+
+  publish:
+    name: Build and publish (multi-arch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    needs: [lint, test, build, smoke]
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.title=homepage
+            org.opencontainers.image.description=Homelab homepage and bookmarks manager (single Rust binary, MCP server)
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+          tags: |
+            type=ref,event=branch
+            type=sha
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Build and push multi-arch image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          sbom: true
+          provenance: true
+      - name: Image size gate per architecture (<= 10 MiB)
+        run: |
+          set -euo pipefail
+          digest="${{ steps.build.outputs.digest }}"
+          for arch in linux/amd64 linux/arm64; do
+            docker pull --platform "$arch" "$IMAGE@$digest" >/dev/null
+            size=$(docker image inspect --platform "$arch" "$IMAGE@$digest" --format '{{.Size}}')
+            echo "$arch size=$size digest=$digest"
+            docker image inspect --platform "$arch" "$IMAGE@$digest" --format 'User={{.Config.User}} Arch={{.Architecture}}'
+            test "$size" -le 10485760
+          done
+          echo "Published $IMAGE@$digest"

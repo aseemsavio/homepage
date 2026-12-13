@@ -131,3 +131,12 @@ CREATE TABLE IF NOT EXISTS recent_links (
 );
 ALTER TABLE recent_links ADD COLUMN IF NOT EXISTS access_count INTEGER NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS idx_recent_user_time ON recent_links(user_id, accessed_at DESC);
+CREATE TABLE IF NOT EXISTS oauth_consents (
+  id UUID PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+  scope TEXT NOT NULL DEFAULT 'openid profile email',
+  granted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(user_id, client_id)
+);

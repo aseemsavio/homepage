@@ -6,3 +6,6 @@ web/node_modules/
 pgdata/
 .DS_Store
 opencode.json
+web/test-results/
+playwright-report/
+web/playwright-report/

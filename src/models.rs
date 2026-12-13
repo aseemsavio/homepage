@@ -1,8 +1,20 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use time::OffsetDateTime;
 use uuid::Uuid;
-use chrono::{DateTime, Utc};
+
+/// Serialize OffsetDateTime as an RFC3339 string (API clients expect strings, not arrays).
+pub fn serialize_rfc3339<S>(v: &OffsetDateTime, s: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let txt = v
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    s.serialize_str(&txt)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct User {
     pub id: Uuid,
     pub oidc_sub: String,
@@ -11,10 +23,12 @@ pub struct User {
     pub avatar_url: Option<String>,
     pub is_admin: bool,
     pub can_impersonate: bool,
-    pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "serialize_rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct Folder {
     pub id: Uuid,
     pub owner_id: Uuid,
@@ -26,6 +40,7 @@ pub struct Folder {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct Tag {
     pub id: Uuid,
     pub owner_id: Uuid,
@@ -58,8 +73,10 @@ pub struct Item {
     pub is_favorite: bool,
     pub tags: Vec<String>,
     pub links: Vec<ItemLink>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(serialize_with = "serialize_rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(serialize_with = "serialize_rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,5 +143,25 @@ pub struct UpsertFolderInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpsertTagInput {
     pub name: String,
+    #[allow(dead_code)]
     pub color: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offset_datetime_serializes_as_string() {
+        let v = time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        let s = serde_json::to_string(&v).unwrap();
+        // OffsetDateTime via the helper path used by Item fields:
+        #[derive(Serialize)]
+        struct Wrap {
+            #[serde(serialize_with = "serialize_rfc3339")]
+            at: OffsetDateTime,
+        }
+        let w = serde_json::to_string(&Wrap { at: v }).unwrap();
+        assert!(w.contains("\"at\":\"2023-"));
+        let _ = s;
+    }
 }

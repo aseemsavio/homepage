@@ -1,7 +1,12 @@
-target
-web/dist
-web/node_modules
 .git
+.github
 .env
-pgdata
+opencode.json
+target
+web/node_modules
+web/dist
 *.log
+pgdata
+.DS_Store
+docs/assets
+tests

@@ -1,5 +1,6 @@
-# syntax=docker/dockerfile:1
-# Stage 1: frontend
+# syntax=docker/dockerfile:1.7
+# Multi-stage: Node builds the SPA, Rust builds a static musl binary, scratch ships only binary + CA certs.
+
 FROM node:22-alpine AS web
 WORKDIR /web
 COPY web/package*.json ./
@@ -7,20 +8,29 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-# Stage 2: backend (embeds web/dist via rust-embed)
-FROM rust:1-bookworm AS build
+FROM rust:1-alpine AS build
+ARG TARGETARCH
+RUN apk add --no-cache musl-dev
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
+COPY migrations ./migrations
 COPY src ./src
 COPY --from=web /web/dist ./web/dist
-RUN cargo build --release && strip target/release/homepage
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) TRIPLE=x86_64-unknown-linux-musl ;; \
+      arm64) TRIPLE=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    rustup target add "$TRIPLE"; \
+    CARGO_TARGET_DIR=/app/target cargo build --release --locked --target "$TRIPLE"; \
+    cp "/app/target/$TRIPLE/release/homepage" /app/homepage; \
+    strip /app/homepage || true
 
-# Stage 3: runtime (single binary, no node needed)
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 curl && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY --from=build /app/target/release/homepage /app/homepage
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /app/homepage /homepage
+USER 10001:10001
 EXPOSE 3000
-ENV RUST_LOG=info
-CMD ["/app/homepage"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/homepage", "healthcheck"]
+ENTRYPOINT ["/homepage"]
