@@ -5,7 +5,7 @@ Crisp checklist. Full env list: [CONFIGURATION.md](CONFIGURATION.md).
 ## Shape
 
 ```
-internet -> TLS reverse proxy (Caddy/nginx/Traefik) -> homepage:3000 (127.0.0.1)
+internet -> TLS reverse proxy (Caddy/nginx/Traefik) -> linq:3000 (127.0.0.1)
                                                         -> Postgres (private network only)
                                                         -> your OIDC provider (any)
 ```
@@ -25,7 +25,7 @@ home.example.com {
 ```
 
 Your proxy must pass `Host`, `X-Forwarded-For`, `X-Forwarded-Proto: https`.
-homepage trusts these for origin checks and HSTS; do not
+linq trusts these for origin checks and HSTS; do not
 expose the port directly.
 
 ## 2. Secrets and required settings
@@ -41,7 +41,7 @@ APP_ENV=production
 PUBLIC_ORIGIN=https://home.example.com
 COOKIE_SECURE=true
 SESSION_SECRET=<64 hex chars from above>
-DATABASE_URL=postgres://homepage:<strong-password>@db:5432/homepage
+DATABASE_URL=postgres://linq:<strong-password>@db:5432/linq
 OIDC_ISSUER=https://your-idp.example.com
 OIDC_CLIENT_ID=...
 OIDC_CLIENT_SECRET=...
@@ -66,13 +66,13 @@ curl https://home.example.com/healthz   # liveness (no DB)
 curl https://home.example.com/readyz    # readiness (SELECT 1 against Postgres)
 ```
 
-Published images: `ghcr.io/aseemsavio/homepage` (`linux/amd64`, `linux/arm64`),
+Published images: `ghcr.io/aseemsavio/linq` (`linux/amd64`, `linux/arm64`),
 built by CI with provenance + SBOM. Or pull your own build; the image size
 gate is <= 10 MiB uncompressed (typically ~7.4 MiB).
 
 Container health uses the binary itself, no curl/wget needed:
-`HEALTHCHECK CMD ["/homepage", "healthcheck"]`, and
-`docker exec <container> /homepage healthcheck` returns 0/1.
+`HEALTHCHECK CMD ["/linq", "healthcheck"]`, and
+`docker exec <container> /linq healthcheck` returns 0/1.
 SIGTERM drains in-flight requests and flushes telemetry.
 
 ## 4. Postgres: no public port, back up the volume
@@ -83,9 +83,9 @@ private Docker network with no published port).
 Backups: the data lives in the `pgdata` volume. Example nightly dump:
 
 ```bash
-docker compose exec db pg_dump -U postgres homepage | gzip > backup-$(date +%F).sql.gz
+docker compose exec db pg_dump -U postgres linq | gzip > backup-$(date +%F).sql.gz
 # restore:
-gunzip -c backup-YYYY-MM-DD.sql.gz | docker compose exec -T db psql -U postgres homepage
+gunzip -c backup-YYYY-MM-DD.sql.gz | docker compose exec -T db psql -U postgres linq
 ```
 
 Schema changes are versioned sqlx migrations in `migrations/`
@@ -99,7 +99,7 @@ never raw paths or user ids:
 
 - `http_requests_total{method,route,status}`
 - `http_request_duration_seconds{method,route}` (histogram)
-- `homepage_build_info{version}`, `db_pool_connections{state}`,
+- `linq_build_info{version}`, `db_pool_connections{state}`,
   `process_resident_memory_bytes`, `process_cpu_seconds_total`
 - `auth_failures_total{reason}`, `mcp_tool_calls_total{tool,status}`,
   `items_created_total`, `items_deleted_total`, `searches_total`,
@@ -120,13 +120,13 @@ Optional tracing export (disabled when unset):
 ```ini
 OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf   # or grpc
-OTEL_SERVICE_NAME=homepage
+OTEL_SERVICE_NAME=linq
 OTEL_TRACES_SAMPLER=parentbased_always_on
 ```
 
 ## 7. Abuse posture
 
-There is no in-process rate limiting: homepage is stateless and scales
+There is no in-process rate limiting: linq is stateless and scales
 horizontally, so enforce any rate limits at your edge/reverse proxy.
 Mutating `/api` requests with a foreign `Origin` get `403`; absent
 `Origin` (non-browser clients) is allowed. No CORS headers are sent.

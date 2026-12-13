@@ -16,6 +16,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY src ./src
 COPY --from=web /web/dist ./web/dist
+RUN rustup component add rustfmt
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) TRIPLE=x86_64-unknown-linux-musl ;; \
@@ -23,14 +24,16 @@ RUN set -eu; \
       *) echo "unsupported TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
     esac; \
     rustup target add "$TRIPLE"; \
+    cargo fmt --check; \
+    CARGO_TARGET_DIR=/app/target cargo test --release --locked --target "$TRIPLE"; \
     CARGO_TARGET_DIR=/app/target cargo build --release --locked --target "$TRIPLE"; \
-    cp "/app/target/$TRIPLE/release/homepage" /app/homepage; \
-    strip /app/homepage || true
+    cp "/app/target/$TRIPLE/release/linq" /app/linq; \
+    strip /app/linq || true
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /app/homepage /homepage
+COPY --from=build /app/linq /linq
 USER 10001:10001
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/homepage", "healthcheck"]
-ENTRYPOINT ["/homepage"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/linq", "healthcheck"]
+ENTRYPOINT ["/linq"]

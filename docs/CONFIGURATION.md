@@ -9,7 +9,7 @@ production. Production startup rejects placeholder `SESSION_SECRET` and
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | `postgres://homepage:homepage@localhost:5432/homepage` | Postgres connection string |
+| `DATABASE_URL` | `postgres://linq:linq@localhost:5432/linq` | Postgres connection string |
 | `BIND_ADDR` | `0.0.0.0:3000` | Listen address (host:port) |
 | `PUBLIC_ORIGIN` | `http://localhost:3000` | Canonical external origin. HTTPS here enables production guards, secure cookies and HSTS |
 | `APP_ENV` | `development` | Set `production` to enable strict startup checks even behind proxies |
@@ -50,11 +50,11 @@ Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
 | Variable | Default | Purpose |
 |---|---|---|
 | `LOG_FORMAT` | `json` | `json` for production, `pretty` for local terminals |
-| `LOG_LEVEL` (or `RUST_LOG`) | `info` | tracing filter, e.g. `info,homepage=debug` |
+| `LOG_LEVEL` (or `RUST_LOG`) | `info` | tracing filter, e.g. `info,linq=debug` |
 | `METRICS_TOKEN` | *(none)* | If set, `/metrics` requires `Authorization: Bearer <token>`. If unset, `/metrics` is open: protect it at your proxy or scrape from a private network |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(none)* | Set to enable OTLP export (e.g. `http://collector:4318`). Unset = exporters disabled, logs still carry trace ids |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf`, `http/json`, or `grpc` |
-| `OTEL_SERVICE_NAME` | `homepage` | `service.name` resource attribute |
+| `OTEL_SERVICE_NAME` | `linq` | `service.name` resource attribute |
 | `OTEL_RESOURCE_ATTRIBUTES` | *(none)* | Extra resource attributes, `k=v,k2=v2` |
 | `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | `always_on`, `always_off`, `traceidratio`, `parentbased_traceidratio` (+ `OTEL_TRACES_SAMPLER_ARG` ratio) |
 
@@ -64,7 +64,7 @@ attributes, and the exported trace id matches the `trace_id` in JSON logs.
 
 ## Rate limiting
 
-None in-process, by design. homepage is stateless (sessions are signed
+None in-process, by design. linq is stateless (sessions are signed
 cookies, tokens are verified against the IdP), so instances scale
 horizontally behind a load balancer with no shared state. If you need
 rate limiting, put it at your edge/reverse proxy, which can enforce it

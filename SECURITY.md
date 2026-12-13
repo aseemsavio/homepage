@@ -15,7 +15,7 @@ suggested fix. We aim to acknowledge within a few days.
 
 ## Supported deployment posture
 
-- Auth is OIDC-only (see [docs/AUTH.md](docs/AUTH.md)). homepage stores no
+- Auth is OIDC-only (see [docs/AUTH.md](docs/AUTH.md)). linq stores no
   passwords and issues no password reset flows.
 - Run behind HTTPS. Production startup refuses placeholder secrets and
   insecure cookies on HTTPS origins.

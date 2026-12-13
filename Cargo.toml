@@ -1,10 +1,10 @@
 [package]
-name = "homepage"
-version = "0.1.0"
+name = "linq"
+version = "0.0.1"
 edition = "2021"
 
 [[bin]]
-name = "homepage"
+name = "linq"
 path = "src/main.rs"
 
 [dependencies]

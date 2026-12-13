@@ -55,4 +55,4 @@ Bridge registration/consent/token flow: see [AUTH.md](AUTH.md).
 | `GET /readyz` | none | Readiness: `SELECT 1` against Postgres (2s timeout), 503 when down |
 | `GET /metrics` | optional `METRICS_TOKEN` bearer | Prometheus text. See PRODUCTION.md for series |
 | `GET /robots.txt` | none | `Disallow: /` (private app) |
-| `homepage healthcheck` | n/a | Subcommand used by Docker `HEALTHCHECK` (std TCP probe of `/healthz`) |
+| `linq healthcheck` | n/a | Subcommand used by Docker `HEALTHCHECK` (std TCP probe of `/healthz`) |

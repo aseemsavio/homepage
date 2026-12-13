@@ -2,7 +2,7 @@
 
 ## Why OIDC instead of built-in usernames/passwords
 
-homepage deliberately has **no password database**. Login is delegated to an
+linq deliberately has **no password database**. Login is delegated to an
 external OpenID Connect identity provider (IdP), first-class tested with
 [Zitadel](https://zitadel.com), but any OIDC provider works by changing
 environment variables only.
@@ -10,7 +10,7 @@ environment variables only.
 1. **Security.** Password hashing, breached-password checks, MFA/passkeys,
    lockout, reset and recovery flows are hard to get right. Your IdP already
    does them, is audited for them, and can rotate/patch independently.
-   homepage stores no passwords, so there is nothing to leak from this app.
+   linq stores no passwords, so there is nothing to leak from this app.
 2. **Freedom for the hoster.** Run Zitadel locally, or point at Keycloak,
    Authentik, Pocket ID, Google, Microsoft, Auth0, etc. Swap providers by
    editing `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET`. User
@@ -48,8 +48,8 @@ Discovery (`/.well-known/oauth-protected-resource`) advertises the bridge
 (this origin) as the authorization server, so MCP clients such as Cursor
 or OpenCode only need the `/mcp` URL: they register dynamically, open your
 browser to sign in at the IdP, and show your consent screen. For example,
-in OpenCode add `"homepage": {"type": "remote", "url": "https://your-host/mcp"}`
-and run `/mcps` → homepage → sign in. No tokens or client secrets live in
+in OpenCode add `"linq": {"type": "remote", "url": "https://your-host/mcp"}`
+and run `/mcps` → linq → sign in. No tokens or client secrets live in
 client config; OpenCode stores and refreshes its tokens itself.
 
 1. Client registers dynamically (`POST /oauth/register`). Public

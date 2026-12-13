@@ -59,7 +59,7 @@ impl Metrics {
     }
     pub fn render(&self, pool_idle: usize, pool_size: u32) -> String {
         let mut out = String::new();
-        out.push_str(&format!("# HELP homepage_build_info Homepage build information\n# TYPE homepage_build_info gauge\nhomepage_build_info{{version=\"{}\"}} 1\n", esc(VERSION)));
+        out.push_str(&format!("# HELP linq_build_info linq build information\n# TYPE linq_build_info gauge\nlinq_build_info{{version=\"{}\"}} 1\n", esc(VERSION)));
         // process metrics (best effort on Linux; zeros elsewhere)
         let (rss, cpu_secs) = process_stats();
         out.push_str(&format!("# HELP process_resident_memory_bytes Resident memory\n# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {}\n", rss));
@@ -221,7 +221,7 @@ mod tests {
         assert!(
             s.contains("http_requests_total{method=\"GET\",route=\"/healthz\",status=\"200\"} 1")
         );
-        assert!(s.contains("homepage_build_info"));
+        assert!(s.contains("linq_build_info"));
         assert!(s.contains("items_created_total 1"));
         assert!(s.contains("searches_total 0"));
     }

@@ -19,8 +19,8 @@ Manual / browser steps (Console):
      Login: zitadel-admin@zitadel.localhost / Password1!
      (change the initial password when prompted if asked; keep it for local dev)
   2. Create Organization: homelab  (primary domain homelab.local)
-  3. In org homelab -> create Project: homepage
-  4. In project -> create Application: homepage-web, type OIDC (Confidential / Code + PKCE)
+  3. In org homelab -> create Project: linq
+  4. In project -> create Application: linq-web, type OIDC (Confidential / Code + PKCE)
      Redirect URI:  http://localhost:3000/auth/callback
      Also add MCP / Cursor redirect URIs (cursors / browsers):
        http://localhost:3000/oauth/callback

@@ -9,7 +9,7 @@ pub fn tool_list() -> Value {
     let tools = vec![
         (
             "list_items",
-            "List homepage items with optional filters",
+            "List linq items with optional filters",
             json!({"type":"object","properties":{"type":{"type":"string","enum":["app","link","note","bookmark","service"]},"folder":{"type":"string"},"tag":{"type":"string"},"favorite":{"type":"boolean"}},"additionalProperties":false}),
         ),
         (
@@ -64,7 +64,7 @@ pub fn tool_list() -> Value {
         ),
         (
             "get_stats",
-            "Homepage statistics",
+            "linq statistics",
             json!({"type":"object","properties":{},"additionalProperties":false}),
         ),
     ];
@@ -92,7 +92,7 @@ pub async fn handle_mcp(
             let result = json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "homepage", "version": "0.1.0"}
+                "serverInfo": {"name": "linq", "version": env!("CARGO_PKG_VERSION")}
             });
             (
                 StatusCode::OK,

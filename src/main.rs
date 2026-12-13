@@ -138,9 +138,9 @@ async fn authenticate(
     }
     // 1) Bearer token: try bridge JWT then Zitadel
     if let Some(tok) = auth::get_bearer(headers) {
-        // bridge token (HS256 homepage iss, aud must be PUBLIC_ORIGIN)
+        // bridge token (HS256 linq iss, aud must be PUBLIC_ORIGIN)
         let mut bv = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-        bv.set_issuer(&["homepage"]);
+        bv.set_issuer(&["linq", "homepage"]); // legacy "homepage" iss accepted for pre-rename tokens
         bv.set_audience(&[cfg.public_origin.as_str()]);
         bv.validate_aud = true;
         bv.validate_exp = true;
@@ -689,9 +689,9 @@ async fn h_auth_login(
     let mut resp = Redirect::to(&url).into_response();
     // cookies for verifier/state/return
     for (base, v) in [
-        ("homepage_pkce", verifier),
-        ("homepage_state", state_val),
-        ("homepage_return", return_to),
+        ("linq_pkce", verifier),
+        ("linq_state", state_val),
+        ("linq_return", return_to),
     ] {
         let k = auth::prefixed_cookie_name(cfg, base);
         let mut c = cookie::Cookie::new(k, v);
@@ -743,12 +743,16 @@ async fn h_auth_callback(
     // cookies
     let cookies = parse_cookies(&headers);
     let verifier = cookies
-        .get("__Host-homepage_pkce")
+        .get("__Host-linq_pkce")
+        .or_else(|| cookies.get("linq_pkce"))
+        .or_else(|| cookies.get("__Host-homepage_pkce"))
         .or_else(|| cookies.get("homepage_pkce"))
         .cloned()
         .unwrap_or_default();
     let expected_state = cookies
-        .get("__Host-homepage_state")
+        .get("__Host-linq_state")
+        .or_else(|| cookies.get("linq_state"))
+        .or_else(|| cookies.get("__Host-homepage_state"))
         .or_else(|| cookies.get("homepage_state"))
         .cloned()
         .unwrap_or_default();
@@ -759,7 +763,9 @@ async fn h_auth_callback(
         return (StatusCode::BAD_REQUEST, "state mismatch").into_response();
     }
     let return_to = cookies
-        .get("__Host-homepage_return")
+        .get("__Host-linq_return")
+        .or_else(|| cookies.get("linq_return"))
+        .or_else(|| cookies.get("__Host-homepage_return"))
         .or_else(|| cookies.get("homepage_return"))
         .cloned()
         .unwrap_or_else(|| "/".into());
@@ -1047,10 +1053,10 @@ fn render_consent_page(
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Authorize homepage access</title>
+<title>Authorize linq access</title>
 <style>body{{font-family:system-ui,sans-serif;background:#121212;color:#fff;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}}main{{max-width:480px;width:92%;background:#181818;border:1px solid #2a2a2a;border-radius:16px;padding:28px}}h1{{font-size:20px}}code_server{{color:#1ed760}}.scope{{background:#1f1f1f;border-radius:8px;padding:10px 12px;word-break:break-word}}button{{border:0;border-radius:9999px;padding:10px 20px;font-weight:700;cursor:pointer}}button.allow{{background:#1ed760;color:#000}}button.deny{{background:#2a2a2a;color:#fff}}form{{display:flex;gap:12px;margin-top:20px}}</style></head>
 <body><main>
-<h1>Allow access to homepage?</h1>
+<h1>Allow access to linq?</h1>
 <p>Client <strong>{client}</strong> ({client_id}) is requesting access.</p>
 <p>It will return you to <code>{host}</code> after you decide.</p>
 <p class="scope">Scopes: {scope}</p>
@@ -1175,10 +1181,8 @@ async fn h_oauth_authorize(
             html,
         )
             .into_response();
-        let mut c = cookie::Cookie::new(
-            auth::prefixed_cookie_name(&state.config, "homepage_csrf"),
-            csrf,
-        );
+        let mut c =
+            cookie::Cookie::new(auth::prefixed_cookie_name(&state.config, "linq_csrf"), csrf);
         c.set_path("/");
         c.set_http_only(true);
         c.set_same_site(cookie::SameSite::Lax);
@@ -1223,7 +1227,9 @@ async fn h_oauth_consent_post(
     // CSRF: double-submit cookie must match hidden field.
     let cookies = parse_cookies(&headers);
     let cookie_csrf = cookies
-        .get("__Host-homepage_csrf")
+        .get("__Host-linq_csrf")
+        .or_else(|| cookies.get("linq_csrf"))
+        .or_else(|| cookies.get("__Host-homepage_csrf"))
         .or_else(|| cookies.get("homepage_csrf"))
         .cloned()
         .unwrap_or_default();
@@ -1351,10 +1357,12 @@ async fn h_oauth_callback(
         Some(c) => c,
         None => return (StatusCode::BAD_REQUEST, "missing code").into_response(),
     };
-    // exchange with Zitadel (verifier stored during login? For pending flow we use homepage_pkce cookie from login step? Use empty verifier only if PKCE not required by Zitadel client (needs PKCE?). Our Zitadel client uses S256, so verifier cookie from initial login is needed – but pending flow already completed login, so pkce cookie may be cleared. This path is best-effort; primary path is session auto-approve which does not need Zitadel exchange.
+    // exchange with Zitadel (verifier stored during login? For pending flow we use linq_pkce cookie from login step? Use empty verifier only if PKCE not required by Zitadel client (needs PKCE?). Our Zitadel client uses S256, so verifier cookie from initial login is needed – but pending flow already completed login, so pkce cookie may be cleared. This path is best-effort; primary path is session auto-approve which does not need Zitadel exchange.
     let cookies = parse_cookies(&headers);
     let verifier = cookies
-        .get("__Host-homepage_pkce")
+        .get("__Host-linq_pkce")
+        .or_else(|| cookies.get("linq_pkce"))
+        .or_else(|| cookies.get("__Host-homepage_pkce"))
         .or_else(|| cookies.get("homepage_pkce"))
         .cloned()
         .unwrap_or_default();
@@ -1546,7 +1554,7 @@ async fn issue_tokens(
 ) -> serde_json::Value {
     let cfg = &state.config;
     let exp = (time::OffsetDateTime::now_utc().unix_timestamp() + 3600) as usize;
-    let claims = serde_json::json!({"sub": sub, "email": email, "user_id": uid.to_string(), "uid": uid.to_string(), "iss": "homepage", "aud": cfg.public_origin, "exp": exp, "scope": scope, "client_id": client_id});
+    let claims = serde_json::json!({"sub": sub, "email": email, "user_id": uid.to_string(), "uid": uid.to_string(), "iss": "linq", "aud": cfg.public_origin, "exp": exp, "scope": scope, "client_id": client_id});
     let key = jsonwebtoken::EncodingKey::from_secret(cfg.session_secret.as_bytes());
     let access =
         jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap_or_default();
@@ -1860,18 +1868,18 @@ async fn observability_middleware(
             opentelemetry::trace::TraceState::default(),
         );
         let cx = opentelemetry::Context::current().with_remote_span_context(parent_sc);
-        let tracer = opentelemetry::global::tracer("homepage");
+        let tracer = opentelemetry::global::tracer("linq");
         let mut s = tracer.start_with_context("http.request", &cx);
         s.set_attribute(opentelemetry::KeyValue::new("http.method", method.clone()));
         s.set_attribute(opentelemetry::KeyValue::new(
             "request_id",
             request_id.clone(),
         ));
-        s.set_attribute(opentelemetry::KeyValue::new("service.name", "homepage"));
+        s.set_attribute(opentelemetry::KeyValue::new("service.name", "linq"));
         otel_span = Some(s);
     }
     let span = tracing::info_span!("http.request",
-        service = "homepage", version = metrics::VERSION,
+        service = "linq", version = metrics::VERSION,
         request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
         http.method = %method, http.route = "", http.status_code = tracing::field::Empty,
         latency_ms = tracing::field::Empty);
@@ -1906,7 +1914,7 @@ async fn observability_middleware(
     }
     tracing::info!(method = %method, route = %route, status = status.as_u16(), latency_ms = elapsed.as_millis() as u64,
         request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
-        service = "homepage", version = metrics::VERSION, "request completed");
+        service = "linq", version = metrics::VERSION, "request completed");
     let mut resp = resp;
     if let Ok(v) = HeaderValue::from_str(&request_id) {
         resp.headers_mut().insert("X-Request-Id", v);
@@ -2012,18 +2020,18 @@ async fn main() {
     }
     let config = Config::from_env();
     if let Err(e) = config.validate_startup() {
-        eprintln!("[homepage] startup configuration error: {}", e);
+        eprintln!("[linq] startup configuration error: {}", e);
         std::process::exit(1);
     }
     let otel = observability::init_tracing(&config.log_format);
     let bind = config.bind_addr.clone();
-    tracing::info!(bind = %bind, public_origin = %config.public_origin, service = "homepage", version = metrics::VERSION, "starting homepage");
+    tracing::info!(bind = %bind, public_origin = %config.public_origin, service = "linq", version = metrics::VERSION, "starting linq");
     let disable_auth = config.disable_auth;
     let pool = match db::init_pool(&config.database_url, disable_auth).await {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(error = %e, "db init failed");
-            eprintln!("[homepage] db init failed: {}", e);
+            eprintln!("[linq] db init failed: {}", e);
             std::process::exit(1);
         }
     };
@@ -2059,7 +2067,7 @@ async fn main() {
         .route("/api/search", get(api::h_search))
         .route("/api/autocomplete", get(api::h_autocomplete))
         .route("/api/stats", get(api::h_stats))
-        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"homepage-mcp","version":"0.1.0","protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
+        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::VERSION,"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
         .route("/", get(h_static))
         .route("/{*path}", get(h_static))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))

@@ -207,9 +207,9 @@ pub fn admin_roles_from_extra(extra: &HashMap<String, serde_json::Value>) -> Vec
 
 pub fn session_cookie_name(config: &Config) -> String {
     if config.cookie_secure {
-        "__Host-homepage_session".to_string()
+        "__Host-linq_session".to_string()
     } else {
-        "homepage_session".to_string()
+        "linq_session".to_string()
     }
 }
 pub fn prefixed_cookie_name(config: &Config, base: &str) -> String {
@@ -227,8 +227,8 @@ pub fn issue_session(config: &Config, user_id: Uuid, sub: &str, email: &str) -> 
         email: email.to_string(),
         user_id,
         exp,
-        iss: "homepage".to_string(),
-        aud: Some("homepage".to_string()),
+        iss: "linq".to_string(),
+        aud: Some("linq".to_string()),
     };
     let key = EncodingKey::from_secret(config.session_secret.as_bytes());
     jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).expect("sign session")
@@ -239,8 +239,8 @@ pub fn parse_session(config: &Config, token: &str) -> Option<SessionClaims> {
     let mut v = Validation::new(jsonwebtoken::Algorithm::HS256);
     v.validate_exp = true;
     v.validate_aud = true;
-    v.set_audience(&["homepage"]);
-    v.set_issuer(&["homepage"]);
+    v.set_audience(&["linq"]);
+    v.set_issuer(&["linq"]);
     if let Ok(d) = decode::<SessionClaims>(token, &key, &v) {
         return Some(d.claims);
     }
@@ -267,23 +267,25 @@ pub fn session_cookie(config: &Config, token: &str) -> String {
     c.to_string()
 }
 pub fn clear_cookies(config: &Config) -> Vec<String> {
+    // Clear current linq cookies plus legacy homepage_* names from older sessions.
     let mut out = Vec::new();
     for name in [
+        "__Host-linq_session",
+        "linq_session",
         "__Host-homepage_session",
         "homepage_session",
-        "homepage_pkce",
-        "__Host-homepage_pkce",
-        "homepage_state",
-        "__Host-homepage_state",
-        "homepage_return",
-        "__Host-homepage_return",
-        "homepage_csrf",
-        "__Host-homepage_csrf",
+        "linq_pkce",
+        "__Host-linq_pkce",
+        "linq_state",
+        "__Host-linq_state",
+        "linq_return",
+        "__Host-linq_return",
+        "linq_csrf",
+        "__Host-linq_csrf",
     ] {
-        // Only emit the name that matches the secure mode plus the legacy session name on logout
-        // (reliable clearing), but keep pkce/csrf mode-consistent to avoid duplicate __Host- rejections.
         let is_host = name.starts_with("__Host-");
-        if name.ends_with("homepage_session") || is_host == config.cookie_secure {
+        // Emit the mode-matching variant plus plain session cookies (reliable clearing).
+        if name.ends_with("_session") || is_host == config.cookie_secure {
             let mut c = cookie::Cookie::new(name, "");
             c.set_path("/");
             c.set_http_only(true);
@@ -303,15 +305,22 @@ pub fn get_session_token(headers: &HeaderMap) -> Option<String> {
     let mut legacy = None;
     for part in raw.split(';') {
         let p = part.trim();
-        if let Some(rest) = p.strip_prefix("__Host-homepage_session=") {
+        if let Some(rest) = p.strip_prefix("__Host-linq_session=") {
             return Some(rest.trim().to_string());
         }
-        if let Some(rest) = p.strip_prefix("homepage_session=") {
+        if let Some(rest) = p.strip_prefix("linq_session=") {
+            return Some(rest.trim().to_string());
+        }
+        if let Some(rest) = p.strip_prefix("__Host-homepage_session=") {
             legacy = Some(rest.trim().to_string());
+        }
+        if let Some(rest) = p.strip_prefix("homepage_session=") {
+            legacy = legacy.or(Some(rest.trim().to_string()));
         }
     }
     legacy
 }
+
 pub fn get_bearer(headers: &HeaderMap) -> Option<String> {
     let h = headers.get("authorization")?.to_str().ok()?;
     let h = h.trim();
@@ -456,7 +465,7 @@ mod tests {
         let mut c = crate::config::Config::from_env();
         c.cookie_secure = true;
         let s = session_cookie(&c, "tok");
-        assert!(s.starts_with("__Host-homepage_session=tok"), "{}", s);
+        assert!(s.starts_with("__Host-linq_session=tok"), "{}", s);
         assert!(
             s.contains("HttpOnly")
                 && s.contains("SameSite=Lax")
@@ -465,7 +474,7 @@ mod tests {
         );
         c.cookie_secure = false;
         let s2 = session_cookie(&c, "tok");
-        assert!(s2.starts_with("homepage_session=tok") && !s2.contains("Secure"));
-        assert_eq!(session_cookie_name(&c), "homepage_session");
+        assert!(s2.starts_with("linq_session=tok") && !s2.contains("Secure"));
+        assert_eq!(session_cookie_name(&c), "linq_session");
     }
 }

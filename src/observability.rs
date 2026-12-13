@@ -78,7 +78,7 @@ fn otel_provider() -> Option<TracerProvider> {
             .build()
             .ok()?
     };
-    let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "homepage".to_string());
+    let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "linq".to_string());
     let processor =
         BatchSpanProcessor::builder(exporter, opentelemetry_sdk::runtime::Tokio).build();
     let provider = TracerProvider::builder()

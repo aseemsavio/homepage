@@ -43,11 +43,11 @@ curl http://localhost:3000/healthz
 Smoke test against a `DISABLE_AUTH=true` container (see `tests/smoke.py`):
 
 ```bash
-docker build -t homepage:local .
+docker build -t linq:local .
 python3 tests/smoke.py        # BASE_URL env, defaults http://localhost:3000
 ```
 
-E2E (Playwright, needs a running instance): `web/e2e/homepage.spec.ts`.
+E2E (Playwright, needs a running instance): `web/e2e/linq.spec.ts`.
 Screenshots: `web/scripts/screenshots.mjs` writes `docs/assets/*.png`.
 
 ## Verification bar

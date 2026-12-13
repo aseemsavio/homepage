@@ -4,6 +4,7 @@ pub const PLACEHOLDER_SESSION_SECRETS: &[&str] = &[
     "",
     "change-me",
     "change-me-to-a-long-random-string",
+    "linq-dev-session-secret-change-me",
     "homepage-dev-session-secret-change-me",
     "test-secret-123456",
     "dev-secret",
@@ -60,20 +61,13 @@ impl Config {
             .to_string();
         let is_https = public_origin.starts_with("https://");
         let cookie_secure = parse_bool("COOKIE_SECURE", is_https);
-        let session_secret = env_nonempty("SESSION_SECRET").unwrap_or_else(|| {
-            env_or(
-                "OIDC_CLIENT_SECRET",
-                "homepage-dev-session-secret-change-me",
-            )
-        });
+        let session_secret = env_nonempty("SESSION_SECRET")
+            .unwrap_or_else(|| env_or("OIDC_CLIENT_SECRET", "linq-dev-session-secret-change-me"));
         let admin_roles_raw = env_or("OIDC_ADMIN_ROLES", "admin");
         let admin_roles: Vec<String> = split_csv(&admin_roles_raw);
         Self {
             bind_addr: env_or("BIND_ADDR", "0.0.0.0:3000"),
-            database_url: env_or(
-                "DATABASE_URL",
-                "postgres://homepage:homepage@localhost:5432/homepage",
-            ),
+            database_url: env_or("DATABASE_URL", "postgres://linq:linq@localhost:5432/linq"),
             oidc_issuer: env_nonempty("OIDC_ISSUER"),
             oidc_issuer_internal: env_nonempty("OIDC_ISSUER_INTERNAL"),
             oidc_client_id: env_nonempty("OIDC_CLIENT_ID"),
@@ -240,7 +234,7 @@ mod tests {
         .validate_startup()
         .is_ok());
         assert!(cfg_with(
-            "homepage-dev-session-secret-change-me",
+            "linq-dev-session-secret-change-me",
             "http://localhost:3000",
             false,
             true

@@ -81,7 +81,7 @@ export default function App() {
   }, [load])
 
   useEffect(() => {
-    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'Home'
+    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'linq'
   }, [path])
 
   useEffect(() => {
@@ -201,10 +201,10 @@ export default function App() {
           className="brand"
           href="/"
           onClick={e => { e.preventDefault(); go('/') }}
-          aria-label="Home"
+          aria-label="linq"
         >
           <span className="brand-dot"><Icon name="home" size={14} /></span>
-          <span className="lbl">home</span>
+          <span className="lbl">linq</span>
         </a>
         <div className="spacer" />
         <button

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Integration smoke tests against a running homepage instance.
+"""Integration smoke tests against a running linq instance.
 
 Run against an instance started with DISABLE_AUTH=true (dev user), e.g.:
 
-    docker run -d --name homepage-smoke --network host \
+    docker run -d --name linq-smoke --network host \
       -e DISABLE_AUTH=true \
-      -e DATABASE_URL=postgres://... homepage:local
+      -e DATABASE_URL=postgres://... linq:local
     python3 tests/smoke.py            # BASE_URL=http://localhost:3000
 
 Set UNAUTH_BASE_URL to also run unauthenticated checks against an
@@ -119,7 +119,7 @@ def main():
     mtext = metrics.decode()
     check("metrics 200", st == 200)
     check("metrics http_requests_total", "http_requests_total{" in mtext)
-    check("metrics build_info", "homepage_build_info" in mtext)
+    check("metrics build_info", "linq_build_info" in mtext)
     check("metrics items_created_total", "items_created_total" in mtext)
     check("metrics duration histogram", "http_request_duration_seconds_bucket" in mtext)
     check("metrics db pool", "db_pool_connections" in mtext)
@@ -167,7 +167,7 @@ def main():
 
     # MCP (DISABLE_AUTH dev user)
     st, _, init = mcp(c, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}})
-    check("mcp initialize", st == 200 and init.get("result", {}).get("serverInfo", {}).get("name") == "homepage", json.dumps(init)[:160])
+    check("mcp initialize", st == 200 and init.get("result", {}).get("serverInfo", {}).get("name") == "linq", json.dumps(init)[:160])
 
     st, _, tools = mcp(c, "tools/call", {"name": "quick_create", "arguments": {"url": "10.20.30.40:7000/mcp-quick", "title": "MCP Quick IP"}}, rpc_id=2)
     sc = tools.get("result", {}).get("structuredContent", {})
@@ -236,7 +236,7 @@ def main():
 
     if token:
         st, _, init2 = mcp(c, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}, token=token, rpc_id=9)
-        check("mcp with bridge token", st == 200 and init2.get("result", {}).get("serverInfo", {}).get("name") == "homepage")
+        check("mcp with bridge token", st == 200 and init2.get("result", {}).get("serverInfo", {}).get("name") == "linq")
 
     # Scoped access via impersonation (only when a second user exists in the DB)
     st, _, users = c.json("GET", "/api/users?q=admin@")

@@ -111,7 +111,7 @@ async function mcpCall(token, method, params = {}, id = 1) {
   return { status: res.status, body: await res.json() };
 }
 const init = await mcpCall(tok1.body.access_token, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'browser-flow-test', version: '1' } });
-check('mcp initialize with browser token', init.status === 200 && init.body.result?.serverInfo?.name === 'homepage');
+check('mcp initialize with browser token', init.status === 200 && init.body.result?.serverInfo?.name === 'linq');
 const stats = await mcpCall(tok1.body.access_token, 'tools/call', { name: 'get_stats', arguments: {} }, 2);
 check('mcp get_stats with browser token', stats.status === 200 && 'items' in (stats.body.result?.structuredContent ?? {}), JSON.stringify(stats.body.result?.structuredContent ?? stats.body).slice(0, 100));
 

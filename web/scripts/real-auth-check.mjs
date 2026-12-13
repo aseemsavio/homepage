@@ -23,7 +23,7 @@ await page.waitForURL(/3000|\/$/, { timeout: 25000 });
 await page.waitForTimeout(1000);
 
 const cookies = await ctx.cookies();
-for (const c of cookies.filter(c => c.name.includes('homepage'))) {
+for (const c of cookies.filter(c => c.name.includes('linq'))) {
   console.log(`cookie ${c.name} httpOnly=${c.httpOnly} sameSite=${c.sameSite} secure=${c.secure} path=${c.path}`);
 }
 const result = await page.evaluate(async () => {

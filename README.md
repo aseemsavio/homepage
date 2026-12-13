@@ -1,8 +1,8 @@
-# homepage
+# linq
 
-[![CI/CD](https://github.com/aseemsavio/homepage/actions/workflows/cicd.yml/badge.svg)](https://github.com/aseemsavio/homepage/actions/workflows/cicd.yml)
+[![CI/CD](https://github.com/aseemsavio/linq/actions/workflows/cicd.yml/badge.svg)](https://github.com/aseemsavio/linq/actions/workflows/cicd.yml)
 
-A homelab homepage and bookmarks manager in **one static Rust binary**
+A homelab linq and bookmarks manager in **one static Rust binary**
 (~7.4 MiB scratch image). It serves the React UI, a REST API, and an MCP
 server for AI clients. No images in the UI: text and Lucide icons only.
 Dark by default, light on toggle, mobile responsive.
@@ -23,8 +23,8 @@ it and records the usage.
 You need: Docker with Compose. That is all.
 
 ```bash
-git clone https://github.com/aseemsavio/homepage.git
-cd homepage
+git clone https://github.com/aseemsavio/linq.git
+cd linq
 cp .env.example .env
 docker compose up -d --build
 curl http://localhost:3000/healthz        # ok
@@ -32,7 +32,7 @@ curl http://localhost:3000/healthz        # ok
 
 | URL | What |
 |---|---|
-| http://localhost:3000 | homepage |
+| http://localhost:3000 | linq |
 | http://localhost:8080/ui/console | Zitadel console (bundled IdP) |
 | `postgres://postgres:postgres@localhost:5432` | Postgres (loopback only) |
 
@@ -42,8 +42,8 @@ Open the console and sign in as `zitadel-admin@zitadel.localhost` /
 `Password1!` (local dev only). Then:
 
 1. Create organization `homelab` (primary domain `homelab.local`).
-2. Create project `homepage`.
-3. Add an OIDC application `homepage-web`: response type **Code**, PKCE on,
+2. Create project `linq`.
+3. Add an OIDC application `linq-web`: response type **Code**, PKCE on,
    grant types `authorization_code` + `refresh_token`.
    Redirect URIs:
    `http://localhost:3000/auth/callback` and
@@ -65,7 +65,7 @@ Sign in from the app with **Sign in with SSO**. Full details and alternatives
 
 ```bash
 docker run --rm -p 3001:3000 -e DISABLE_AUTH=true \
-  -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/homepage homepage:local
+  -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/linq linq:local
 ```
 
 `DISABLE_AUTH=true` gives you a dev user with no IdP. Never use it in
@@ -80,7 +80,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 Put a TLS reverse proxy in front, set `PUBLIC_ORIGIN=https://…`,
 `COOKIE_SECURE=true` and a long random `SESSION_SECRET` (startup refuses
 placeholders). The image runs as UID 10001, read-only, and ships from GHCR
-as `ghcr.io/aseemsavio/homepage` for `linux/amd64` and `linux/arm64`.
+as `ghcr.io/aseemsavio/linq` for `linux/amd64` and `linux/arm64`.
 Step-by-step: [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
 ## Features
@@ -115,7 +115,7 @@ Step-by-step: [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
 ## Why OIDC, not built-in accounts?
 
-homepage stores **no passwords**. Identity is delegated to your OIDC
+linq stores **no passwords**. Identity is delegated to your OIDC
 provider (bundled Zitadel locally, or Keycloak/Authentik/Google/etc. by
 changing env vars). You get MFA/passkeys, lockout and recovery from the IdP,
 and freedom to swap providers without touching this app. Roles are simple:
@@ -148,7 +148,7 @@ JSON logs with request/trace ids (`LOG_FORMAT=pretty` locally), Prometheus
 `/metrics` with matched-route metrics, optional OTLP tracing
 (`OTEL_EXPORTER_OTLP_ENDPOINT`), `/healthz` + `/readyz`, security headers,
 Origin checks, graceful SIGTERM
-shutdown, and a `homepage healthcheck` probe for Docker. Every variable:
+shutdown, and a `linq healthcheck` probe for Docker. Every variable:
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md). API reference:
 [docs/API.md](docs/API.md).
 
@@ -157,7 +157,7 @@ shutdown, and a `homepage healthcheck` probe for Docker. Every variable:
 ```bash
 npm --prefix web ci && npm --prefix web run build   # frontend is embedded at compile time
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-docker build -t homepage:local .                    # scratch image, ~7.4 MiB
+docker build -t linq:local .                    # scratch image, ~7.4 MiB
 BASE_URL=http://localhost:3001 python3 tests/smoke.py
 ```
 
