@@ -30,8 +30,16 @@ test('palette search with typo tolerance and keyboard navigation', async ({ page
   await box.fill('ples');
   await expect(page.getByText('Plex Media').first()).toBeVisible();
   await page.keyboard.press('ArrowDown');
+  // Left/Right switch the active link of the focused result, including while searching.
+  const activeLink = page.locator('.prow.active .plink.on');
+  await expect(activeLink).toBeVisible();
+  const before = (await activeLink.textContent()) || '';
   await page.keyboard.press('ArrowRight');
+  await expect(activeLink).not.toHaveText(before);
   await page.keyboard.press('ArrowLeft');
+  await expect(activeLink).toHaveText(before);
+  // Enters the active link rather than dropping the choice.
+  await expect(page.locator('.prow.active')).toHaveCount(1);
 });
 
 test('add flow normalizes IP and domain URLs, creates folder and tag with toast', async ({ page }) => {

@@ -888,7 +888,19 @@ async fn h_oauth_register(
     }
     for u in &redirect_uris {
         if !redirect_uri_allowed(u, &state.config.oauth_allowed_redirect_origins) {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid_redirect_uri","error_description":"redirect_uri not allowed; public http/https redirects require OAUTH_ALLOWED_REDIRECT_ORIGINS"}))).into_response();
+            // Show the rejected value: clients surface registration failures as a
+            // generic "can't sign in", so this is often the only clue the user gets.
+            tracing::warn!(redirect_uri = %u, "oauth registration rejected redirect_uri");
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "invalid_redirect_uri",
+                    "error_description": format!(
+                        "redirect_uri not allowed: {u}; loopback, custom schemes, https://claude.ai/api/mcp/auth_callback and OAUTH_ALLOWED_REDIRECT_ORIGINS are accepted"
+                    )
+                })),
+            )
+                .into_response();
         }
     }
     let client_id = uuid::Uuid::new_v4().to_string();
@@ -958,10 +970,21 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+/// Fixed OAuth callbacks of hosted MCP clients that are trusted by default.
+/// Exact match only: no other host, port, path or query is covered.
+pub const BUILTIN_REDIRECT_URIS: &[&str] = &["https://claude.ai/api/mcp/auth_callback"];
+
 /// Redirect allowlist for dynamic client registration.
 /// Loopback http/https-localhost, custom schemes, and explicit OAUTH_ALLOWED_REDIRECT_ORIGINS pass;
 /// any other http/https (public) redirect is rejected by default.
 pub fn redirect_uri_allowed(uri: &str, allowed_origins: &[String]) -> bool {
+    let uri = uri.trim();
+    // Hosted MCP clients that use one fixed callback are allowed by exact match.
+    // Claude's hosted surfaces (web, Desktop, iOS, Cowork) all return to this
+    // URL, and their sign-in fails before consent if registration is rejected.
+    if BUILTIN_REDIRECT_URIS.contains(&uri) {
+        return true;
+    }
     let Ok(u) = url::Url::parse(uri) else {
         return false;
     };
@@ -2112,6 +2135,23 @@ mod tests {
         assert!(redirect_uri_allowed("http://[::1]:8080/cb", &none));
         assert!(redirect_uri_allowed("https://localhost/callback", &none));
         assert!(redirect_uri_allowed("cursor://auth/callback", &none));
+        assert!(redirect_uri_allowed(
+            "https://claude.ai/api/mcp/auth_callback",
+            &none
+        ));
+        // The built-in callback is exact: no other claude.ai path or host is trusted.
+        assert!(!redirect_uri_allowed(
+            "https://claude.ai/api/mcp/other_callback",
+            &none
+        ));
+        assert!(!redirect_uri_allowed(
+            "https://claude.ai.evil.example/api/mcp/auth_callback",
+            &none
+        ));
+        assert!(!redirect_uri_allowed(
+            "https://evil.example/https://claude.ai/api/mcp/auth_callback",
+            &none
+        ));
         assert!(!redirect_uri_allowed(
             "https://evil.example.com/callback",
             &none

@@ -55,7 +55,10 @@ client config; OpenCode stores and refreshes its tokens itself.
 1. Client registers dynamically (`POST /oauth/register`). Public
    `http`/`https` redirect URIs are rejected by default; loopback
    (`127.0.0.1`, `localhost`, `[::1]`), `https://localhost`, custom schemes,
-   and explicit `OAUTH_ALLOWED_REDIRECT_ORIGINS` are allowed.
+   Claude's fixed hosted callback (`https://claude.ai/api/mcp/auth_callback`),
+   and explicit `OAUTH_ALLOWED_REDIRECT_ORIGINS` are allowed. A rejected
+   redirect is named in the registration error so client-side "can't sign in"
+   failures can be traced.
 2. `GET /oauth/authorize` requires PKCE. If you are signed in and have not
    consented to this client yet, you get an explicit consent screen showing
    client name, redirect host and scopes. Consent is stored per user+client

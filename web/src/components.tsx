@@ -110,10 +110,10 @@ export function Palette({ items, recent, onOpenItem, onAdd, inputRef, autoFocus,
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       setActive(a => Math.max(a - 1, 0))
-    } else if (e.key === 'ArrowRight' && !searching && links.length > 1) {
+    } else if (e.key === 'ArrowRight' && links.length > 1) {
       e.preventDefault()
       setLinkIdx(i => (i + 1) % links.length)
-    } else if (e.key === 'ArrowLeft' && !searching && links.length > 1) {
+    } else if (e.key === 'ArrowLeft' && links.length > 1) {
       e.preventDefault()
       setLinkIdx(i => (i - 1 + links.length) % links.length)
     } else if (e.key === 'Enter') {

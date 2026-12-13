@@ -43,7 +43,7 @@ Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OAUTH_ALLOWED_REDIRECT_ORIGINS` | *(none)* | Comma-separated extra redirect origins (e.g. `https://cursor.example.com`) allowed at dynamic registration. Loopback and custom schemes are always allowed; other public redirects are rejected |
+| `OAUTH_ALLOWED_REDIRECT_ORIGINS` | *(none)* | Comma-separated extra redirect origins (e.g. `https://cursor.example.com`) allowed at dynamic registration. Loopback and custom schemes are always allowed, as is Claude's fixed callback `https://claude.ai/api/mcp/auth_callback`; other public redirects are rejected |
 
 ## Observability
 
