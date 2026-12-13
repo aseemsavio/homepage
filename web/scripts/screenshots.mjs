@@ -62,64 +62,6 @@ try {
   await page.waitForTimeout(900);
   await page.screenshot({ path: OUT + 'library-dark.png' });
 
-  await page.getByRole('button', { name: 'Add' }).first().click();
-  await page.getByLabel('Link', { exact: true }).fill('192.168.1.50:8080/ui');
-  await page.waitForTimeout(500);
-  await page.screenshot({ path: OUT + 'add-dark.png' });
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(300);
-
-  // Edit links sheet for first seeded item via library
-  await page.goto(BASE + '/library');
-  await page.getByLabel('Filter library').fill('Plex Media');
-  await page.waitForTimeout(700);
-  await page.getByLabel('More').first().click();
-  await page.getByRole('button', { name: 'Edit' }).click();
-  await page.waitForTimeout(700);
-  await page.screenshot({ path: OUT + 'edit-links-dark.png' });
-  await page.keyboard.press('Escape');
-
-  // Admin users + impersonation banner
-  await page.goto(BASE + '/admin');
-  await page.getByLabel('Search users').fill('admin@');
-  await page.waitForTimeout(900);
-  await page.screenshot({ path: OUT + 'admin-users-dark.png' });
-  const row = page.locator('.user-row', { hasText: 'admin@homelab.local' }).first();
-  if (await row.count()) {
-    await row.click();
-    await page.waitForTimeout(900);
-    await page.screenshot({ path: OUT + 'impersonation-banner-dark.png' });
-    await page.getByRole('button', { name: 'Exit' }).click().catch(() => {});
-    await page.waitForTimeout(600);
-  }
-
-  // Light theme
-  await page.evaluate(() => localStorage.setItem('theme', 'light'));
-  await page.goto(BASE + '/');
-  await page.getByLabel('Search apps and links').click();
-  await page.waitForTimeout(800);
-  await page.screenshot({ path: OUT + 'home-recents-light.png' });
-  await page.keyboard.press('Escape');
-  await page.getByLabel('Library').click();
-  await page.waitForTimeout(800);
-  await page.screenshot({ path: OUT + 'library-light.png' });
-  await page.goto(BASE + '/admin');
-  await page.waitForTimeout(800);
-  await page.screenshot({ path: OUT + 'admin-users-light.png' });
-
-  // Mobile 390px
-  const mob = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  const mp = await mob.newPage();
-  await mp.goto(BASE + '/');
-  await mp.evaluate(() => localStorage.setItem('theme', 'dark'));
-  await mp.reload();
-  await mp.getByLabel('Search apps and links').tap();
-  await mp.waitForTimeout(900);
-  await mp.screenshot({ path: OUT + 'home-mobile-dark.png' });
-  await mp.keyboard.press('Escape').catch(() => {});
-  await mp.getByLabel('Library').tap();
-  await mp.waitForTimeout(900);
-  await mp.screenshot({ path: OUT + 'library-mobile-dark.png' });
   console.log('screenshots written to', OUT);
 } finally {
   await browser.close();
