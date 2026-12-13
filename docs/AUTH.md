@@ -44,7 +44,13 @@ Notes:
 
 ## MCP OAuth bridge (`/oauth/*`)
 
-MCP clients (Cursor etc.) that need OAuth use a bridge in front of your IdP:
+Discovery (`/.well-known/oauth-protected-resource`) advertises the bridge
+(this origin) as the authorization server, so MCP clients such as Cursor
+or OpenCode only need the `/mcp` URL: they register dynamically, open your
+browser to sign in at the IdP, and show your consent screen. For example,
+in OpenCode add `"homepage": {"type": "remote", "url": "https://your-host/mcp"}`
+and run `/mcps` → homepage → sign in. No tokens or client secrets live in
+client config; OpenCode stores and refreshes its tokens itself.
 
 1. Client registers dynamically (`POST /oauth/register`). Public
    `http`/`https` redirect URIs are rejected by default; loopback

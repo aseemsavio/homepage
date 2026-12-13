@@ -126,9 +126,12 @@ and freedom to swap providers without touching this app. Roles are simple:
 ## MCP
 
 Point your MCP client at `http://localhost:3000/mcp`. Unauthenticated calls
-return 401 with a `WWW-Authenticate` pointer to discovery. Clients can use
-IdP tokens directly, or the built-in OAuth bridge (`/oauth/register`,
-consent screen, `/oauth/token`) with PKCE and strict redirect rules.
+return 401 with a `WWW-Authenticate` pointer to discovery, which advertises
+the built-in OAuth bridge as the authorization server: dynamic client
+registration, PKCE, browser login at your IdP, then an explicit consent
+screen (client name, redirect host, scopes) before any token is issued.
+In OpenCode you just add the URL and sign in via `/mcps` — no tokens in
+config. IdP Bearer tokens are also accepted directly.
 
 Tools: `list_items`, `search_items`, `get_item`, `create_item`,
 `quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`,

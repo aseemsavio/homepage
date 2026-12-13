@@ -43,7 +43,7 @@ Tools: `list_items`, `search_items`, `get_item`, `create_item`,
 `create_folder`, `list_tags`, `get_stats`. Recents are intentionally not
 exposed to MCP.
 
-Discovery: `/.well-known/oauth-protected-resource`,
+Discovery: `/.well-known/oauth-protected-resource` (advertises the bridge as authorization server),
 `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`.
 Bridge registration/consent/token flow: see [AUTH.md](AUTH.md).
 

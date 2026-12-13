@@ -105,6 +105,16 @@ def main():
     st, _, _ = c.json("GET", "/readyz")
     check("readyz 200", st == 200)
 
+    # OAuth discovery advertises the bridge AS (DCR + PKCE + consent) for MCP clients
+    st, _, prm = c.json("GET", "/.well-known/oauth-protected-resource")
+    check("discovery protected-resource names bridge AS", st == 200 and prm.get("authorization_servers") == [BASE], json.dumps(prm)[:160])
+    check("discovery resource is /mcp", prm.get("resource") == BASE + "/mcp", str(prm.get("resource")))
+    st, _, asm = c.json("GET", "/.well-known/oauth-authorization-server")
+    check("discovery AS endpoints are bridge",
+          asm.get("issuer") == BASE and asm.get("registration_endpoint") == BASE + "/oauth/register"
+          and asm.get("authorization_endpoint") == BASE + "/oauth/authorize" and asm.get("token_endpoint") == BASE + "/oauth/token",
+          json.dumps(asm)[:200])
+
     st, _, metrics = c.req("GET", "/metrics")
     mtext = metrics.decode()
     check("metrics 200", st == 200)

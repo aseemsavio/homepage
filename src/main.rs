@@ -1581,31 +1581,34 @@ fn client_auth(
 
 // ---------------- well-known ----------------
 async fn h_wk_protected_resource(State(state): State<AppState>) -> impl IntoResponse {
-    let resource = format!("{}/mcp", state.config.public_origin);
-    let mut json = serde_json::json!({"resource": resource, "authorization_servers": []});
-    if let Some(issuer) = &state.config.oidc_issuer {
-        json["authorization_servers"] = serde_json::json!([issuer.trim_end_matches('/')]);
-    } else {
-        json["authorization_servers"] = serde_json::json!([state.config.public_origin]);
-    }
-    Json(json)
+    // Advertise the bridge (this origin) as the authorization server: it supports
+    // dynamic client registration, PKCE, browser login + explicit consent, and
+    // issuing tokens for this resource. (IdP tokens are still accepted directly
+    // by /mcp and /api; discovery simply points clients at the bridge flow.)
+    let origin = state.config.public_origin.trim_end_matches('/');
+    Json(serde_json::json!({
+        "resource": format!("{}/mcp", origin),
+        "authorization_servers": [origin],
+        "scopes_supported": ["openid", "profile", "email", "offline_access"],
+        "bearer_methods_supported": ["header"]
+    }))
 }
 async fn h_wk_auth_server(State(state): State<AppState>) -> impl IntoResponse {
-    // if upstream Zitadel discovery available, proxy parts; else return local bridge metadata
-    if let Some(d) = state.discovery().await {
-        return Json(d);
-    }
-    let origin = &state.config.public_origin;
+    // Always describe the bridge AS at this origin (never proxy the upstream IdP
+    // discovery here): MCP clients use this metadata for DCR + PKCE + consent.
+    let origin = state.config.public_origin.trim_end_matches('/');
     Json(serde_json::json!({
         "issuer": origin,
         "authorization_endpoint": format!("{}/oauth/authorize", origin),
         "token_endpoint": format!("{}/oauth/token", origin),
         "registration_endpoint": format!("{}/oauth/register", origin),
-        "jwks_uri": state.config.oidc_issuer.clone().map(|i| format!("{}/.well-known/openid-configuration", i.trim_end_matches('/'))).unwrap_or_default(),
+        "jwks_uri": format!("{}/.well-known/jwks.json", origin),
+        "scopes_supported": ["openid", "profile", "email", "offline_access"],
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code","refresh_token"],
-        "code_challenge_methods_supported": ["S256","plain"],
-        "token_endpoint_auth_methods_supported": ["client_secret_basic","client_secret_post"]
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "code_challenge_methods_supported": ["S256", "plain"],
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
     }))
 }
 async fn h_wk_openid(State(state): State<AppState>) -> impl IntoResponse {
