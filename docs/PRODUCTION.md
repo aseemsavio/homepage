@@ -25,7 +25,7 @@ home.example.com {
 ```
 
 Your proxy must pass `Host`, `X-Forwarded-For`, `X-Forwarded-Proto: https`.
-homepage trusts these for origin checks, rate limiting and HSTS; do not
+homepage trusts these for origin checks and HSTS; do not
 expose the port directly.
 
 ## 2. Secrets and required settings
@@ -124,10 +124,9 @@ OTEL_SERVICE_NAME=homepage
 OTEL_TRACES_SAMPLER=parentbased_always_on
 ```
 
-## 7. Rate limits and abuse posture
+## 7. Abuse posture
 
-Per-IP fixed-window limits return `429` + `Retry-After`:
-`RATE_LIMIT_AUTH_PER_MIN` (30), `RATE_LIMIT_OAUTH_PER_MIN` (60),
-`RATE_LIMIT_SEARCH_PER_MIN` (120). Mutating `/api` requests with a foreign
-`Origin` get `403`; absent `Origin` (non-browser clients) is allowed.
-No CORS headers are sent. Tune limits via env, see CONFIGURATION.md.
+There is no in-process rate limiting: homepage is stateless and scales
+horizontally, so enforce any rate limits at your edge/reverse proxy.
+Mutating `/api` requests with a foreign `Origin` get `403`; absent
+`Origin` (non-browser clients) is allowed. No CORS headers are sent.

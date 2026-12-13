@@ -156,7 +156,6 @@ jobs:
             -e PUBLIC_ORIGIN=http://localhost:3000 \
             -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/homepage \
             -e SESSION_SECRET=ci-smoke-secret-at-least-16-chars \
-            -e RATE_LIMIT_SEARCH_PER_MIN=10 \
             -e LOG_FORMAT=json \
             homepage:ci
           for i in $(seq 1 30); do

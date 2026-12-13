@@ -62,17 +62,13 @@ Batch export with W3C trace-context propagation. Spans are created per
 request (`http.request`) with method, matched route, status and latency
 attributes, and the exported trace id matches the `trace_id` in JSON logs.
 
-## Rate limits (per IP, fixed 60s window)
+## Rate limiting
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `RATE_LIMIT_AUTH_PER_MIN` | `30` | `/auth/*` |
-| `RATE_LIMIT_OAUTH_PER_MIN` | `60` | `/oauth/*` |
-| `RATE_LIMIT_SEARCH_PER_MIN` | `120` | `/api/search`, `/api/autocomplete` |
-
-Exceeded limits return `429` with `Retry-After`. Client IP comes from
-`X-Forwarded-For` (first hop) when present, else the TCP peer: only expose
-this behind a proxy that strips/sets `X-Forwarded-For`.
+None in-process, by design. homepage is stateless (sessions are signed
+cookies, tokens are verified against the IdP), so instances scale
+horizontally behind a load balancer with no shared state. If you need
+rate limiting, put it at your edge/reverse proxy, which can enforce it
+consistently across instances.
 
 Body limit is 1 MiB and requests time out after 30s.
 

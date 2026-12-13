@@ -8,7 +8,7 @@ mod models;
 mod observability;
 
 use axum::{
-    extract::{ConnectInfo, MatchedPath, Query, Request, State},
+    extract::{MatchedPath, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -1744,32 +1744,6 @@ fn rand_hex(bytes: usize) -> String {
     hex::encode(buf)
 }
 
-fn client_ip(req: &Request) -> String {
-    if let Some(xff) = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(first) = xff
-            .split(',')
-            .next()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-        {
-            return first.to_string();
-        }
-    }
-    if let Some(xri) = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        if !xri.trim().is_empty() {
-            return xri.trim().to_string();
-        }
-    }
-    if let Some(ci) = req.extensions().get::<ConnectInfo<std::net::SocketAddr>>() {
-        return ci.0.ip().to_string();
-    }
-    "unknown".to_string()
-}
-
 fn apply_security_headers(resp: &mut Response, state: &AppState, req_is_https: bool) {
     let h = resp.headers_mut();
     let insert = |h: &mut HeaderMap, k: &'static str, v: &str| {
@@ -1814,32 +1788,6 @@ async fn observability_middleware(
         .extensions()
         .get::<MatchedPath>()
         .map(|m| m.as_str().to_string());
-
-    // Rate limiting (auth / oauth / search categories)
-    let (category, limit): (Option<&str>, u64) = if path.starts_with("/auth/") {
-        (Some("auth"), state.config.rate_limit_auth_per_min)
-    } else if path.starts_with("/oauth/") {
-        (Some("oauth"), state.config.rate_limit_oauth_per_min)
-    } else if path == "/api/search" || path == "/api/autocomplete" {
-        (Some("search"), state.config.rate_limit_search_per_min)
-    } else {
-        (None, 0)
-    };
-    if let Some(cat) = category {
-        let ip = client_ip(&req);
-        if let Some(retry) = state.rate_limiter.check(cat, &ip, limit) {
-            state
-                .metrics
-                .inc("auth_failures_total", &[("reason", "rate_limited")]);
-            let mut resp = (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({"error":"rate_limited","error_description":"too many requests"}))).into_response();
-            resp.headers_mut().insert(
-                "Retry-After",
-                HeaderValue::from_str(&retry.to_string()).unwrap_or(HeaderValue::from_static("60")),
-            );
-            apply_security_headers(&mut resp, &state, req_is_https);
-            return resp;
-        }
-    }
 
     // Origin validation for mutating /api requests (absent Origin = non-browser client, allowed)
     if is_mutating && path.starts_with("/api/") {

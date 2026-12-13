@@ -144,7 +144,7 @@ curl -X POST http://localhost:3000/mcp -H 'Content-Type: application/json' \
 JSON logs with request/trace ids (`LOG_FORMAT=pretty` locally), Prometheus
 `/metrics` with matched-route metrics, optional OTLP tracing
 (`OTEL_EXPORTER_OTLP_ENDPOINT`), `/healthz` + `/readyz`, security headers,
-Origin checks, rate limits with `429 + Retry-After`, graceful SIGTERM
+Origin checks, graceful SIGTERM
 shutdown, and a `homepage healthcheck` probe for Docker. Every variable:
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md). API reference:
 [docs/API.md](docs/API.md).

@@ -8,7 +8,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use uuid::Uuid;
 
 use crate::config::Config;
-use crate::metrics::{Metrics, RateLimiter};
+use crate::metrics::Metrics;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionClaims {
@@ -61,7 +61,6 @@ pub struct AppState {
     pub jwks_cache: JwksCache,
     pub discovery_cache: Arc<RwLock<Option<(String, serde_json::Value)>>>,
     pub metrics: Arc<Metrics>,
-    pub rate_limiter: Arc<RateLimiter>,
     pub impersonation_active: Arc<AsyncMutex<HashSet<(Uuid, Uuid)>>>,
 }
 
@@ -73,7 +72,6 @@ impl AppState {
             jwks_cache: Arc::new(RwLock::new(None)),
             discovery_cache: Arc::new(RwLock::new(None)),
             metrics: Arc::new(Metrics::new()),
-            rate_limiter: Arc::new(RateLimiter::new()),
             impersonation_active: Arc::new(AsyncMutex::new(HashSet::new())),
         }
     }

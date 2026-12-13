@@ -32,9 +32,6 @@ pub struct Config {
     pub log_format: String,
     pub metrics_token: Option<String>,
     pub app_env: String,
-    pub rate_limit_auth_per_min: u64,
-    pub rate_limit_oauth_per_min: u64,
-    pub rate_limit_search_per_min: u64,
     pub otel_enabled: bool,
 }
 
@@ -56,13 +53,6 @@ fn split_csv(v: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .collect()
 }
-fn parse_u64(key: &str, default: u64) -> u64 {
-    env::var(key)
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(default)
-}
-
 impl Config {
     pub fn from_env() -> Self {
         let public_origin = env_or("PUBLIC_ORIGIN", "http://localhost:3000")
@@ -115,9 +105,6 @@ impl Config {
             log_format: env_or("LOG_FORMAT", "json").to_lowercase(),
             metrics_token: env_nonempty("METRICS_TOKEN"),
             app_env: env_or("APP_ENV", &env_or("ENVIRONMENT", "development")).to_lowercase(),
-            rate_limit_auth_per_min: parse_u64("RATE_LIMIT_AUTH_PER_MIN", 30),
-            rate_limit_oauth_per_min: parse_u64("RATE_LIMIT_OAUTH_PER_MIN", 60),
-            rate_limit_search_per_min: parse_u64("RATE_LIMIT_SEARCH_PER_MIN", 120),
             // OTEL export is enabled only when an endpoint is configured (env read in observability too).
             otel_enabled: env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
                 .map(|v| !v.trim().is_empty())
@@ -231,9 +218,6 @@ mod tests {
             log_format: "json".into(),
             metrics_token: None,
             app_env: "development".into(),
-            rate_limit_auth_per_min: 30,
-            rate_limit_oauth_per_min: 60,
-            rate_limit_search_per_min: 120,
             otel_enabled: false,
         }
     }

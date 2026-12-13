@@ -4,13 +4,12 @@
 Run against an instance started with DISABLE_AUTH=true (dev user), e.g.:
 
     docker run -d --name homepage-smoke --network host \
-      -e DISABLE_AUTH=true -e RATE_LIMIT_SEARCH_PER_MIN=10 \
+      -e DISABLE_AUTH=true \
       -e DATABASE_URL=postgres://... homepage:local
     python3 tests/smoke.py            # BASE_URL=http://localhost:3000
 
 Set UNAUTH_BASE_URL to also run unauthenticated checks against an
 auth-enabled instance (expects 401 on /api/items and /mcp).
-For low rate limits in CI, start the app with RATE_LIMIT_SEARCH_PER_MIN=10.
 """
 import base64
 import hashlib
@@ -245,14 +244,6 @@ def main():
             c.json("DELETE", f"/api/items/{scoped_item['id']}", None, {"X-Impersonate-Email": tmail})
     else:
         print("SKIP  scoped impersonation check (no second user in DB)")
-
-    # Rate limit: hammer search until 429 (start the app with a low RATE_LIMIT_SEARCH_PER_MIN for CI)
-    got429 = False
-    for _ in range(300):
-        st, hdrs, _ = c.json("GET", "/api/search?q=smoke")
-        if st == 429:
-            got429 = bool(hdrs.get("Retry-After")); break
-    check("rate limit 429 with Retry-After", got429)
 
     # Cleanup MCP item
     if mcp_id:

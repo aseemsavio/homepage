@@ -196,48 +196,6 @@ pub fn route_label(path: &str, matched: Option<&str>) -> String {
     }
 }
 
-/// Per-IP fixed-window rate limiter.
-#[derive(Debug)]
-pub struct RateLimiter {
-    inner: Mutex<HashMap<(String, String), (Instant, u64)>>,
-}
-impl Default for RateLimiter {
-    fn default() -> Self {
-        Self {
-            inner: Mutex::new(HashMap::new()),
-        }
-    }
-}
-impl RateLimiter {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    /// Returns Some(retry_after_secs) when limited.
-    pub fn check(&self, category: &str, ip: &str, limit_per_min: u64) -> Option<u64> {
-        if limit_per_min == 0 {
-            return None;
-        }
-        let now = Instant::now();
-        let mut map = self.inner.lock().ok()?;
-        // opportunistic cleanup
-        if map.len() > 10_000 {
-            map.retain(|_, (start, _)| now.duration_since(*start).as_secs() < 120);
-        }
-        let e = map
-            .entry((category.to_string(), ip.to_string()))
-            .or_insert((now, 0));
-        if now.duration_since(e.0).as_secs() >= 60 {
-            *e = (now, 0);
-        }
-        e.1 += 1;
-        if e.1 > limit_per_min {
-            Some(60 - now.duration_since(e.0).as_secs().min(60))
-        } else {
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,14 +224,5 @@ mod tests {
         assert!(s.contains("homepage_build_info"));
         assert!(s.contains("items_created_total 1"));
         assert!(s.contains("searches_total 0"));
-    }
-    #[test]
-    fn rate_limiter_trips() {
-        let r = RateLimiter::new();
-        for _ in 0..3 {
-            assert!(r.check("auth", "1.2.3.4", 3).is_none());
-        }
-        assert!(r.check("auth", "1.2.3.4", 3).is_some());
-        assert!(r.check("auth", "5.6.7.8", 3).is_none());
     }
 }
