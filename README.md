@@ -100,10 +100,10 @@ GET    /api/recent            # 3 most used + 2 last used links (UI only)
 POST   /api/recent            {item_id, link_id}
 GET    /api/search?q=plx     # typo-tolerant across title, description, folder, tags, links and link labels/tags
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
-GET    /api/stats   GET /api/users (admin)
+GET    /api/stats   GET /api/users?q= (admin)
 ```
 
-Impersonation: admins (`ADMIN_EMAILS` or `is_admin`) send `X-Impersonate-Email` (or `-Sub`, `-User-Id`). The UI exposes this under the account menu; a banner with an Exit button appears when active.
+Impersonation: admins (`ADMIN_EMAILS` or `is_admin`) send `X-Impersonate-Email` (or `-Sub`, `-User-Id`). The UI has an admin-only Users page at `/admin` with user search and a list; selecting a user starts impersonation, with a banner and Exit button shown while active. The account menu links to that page for admins.
 
 ## Frontend notes
 

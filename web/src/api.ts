@@ -36,7 +36,7 @@ export const api = {
   recent: () => req<RecentGroups>('/api/recent'),
   recordRecent: (item_id: string, link_id: string) => req<{ok: boolean}>('/api/recent', { method: 'POST', body: JSON.stringify({ item_id, link_id }) }),
   stats: () => req<{items:number; links:number}>('/api/stats'),
-  users: () => req<{users: any[]}>('/api/users'),
+  users: (q?: string) => req<{users: any[]}>(`/api/users${q ? `?q=${encodeURIComponent(q)}` : ''}`),
 }
 
 export function hostOf(u: string) { try { return new URL(u).hostname.replace(/^www\./,'') } catch { return u } }

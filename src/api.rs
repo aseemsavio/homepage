@@ -479,7 +479,7 @@ pub async fn h_me(State(state): State<AppState>, Extension(auth): Extension<Auth
     struct Row { id: Uuid, oidc_sub: String, email: String, display_name: Option<String>, avatar_url: Option<String>, is_admin: bool, can_impersonate: bool }
     let u = sqlx::query_as::<_, Row>("SELECT id, oidc_sub, email, display_name, avatar_url, is_admin, can_impersonate FROM users WHERE id=$1").bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten();
     let (id, email, name, avatar, is_admin, can_imp) = match u {
-        Some(r) => (r.id.to_string(), r.email, r.display_name, r.avatar_url, r.is_admin, r.is_admin || r.can_impersonate),
+        Some(r) => (r.id.to_string(), r.email, r.display_name, r.avatar_url, auth.is_admin || r.is_admin, auth.can_impersonate || r.can_impersonate || auth.is_admin || r.is_admin),
         None => (auth.effective_user_id.to_string(), auth.email.clone(), auth.display_name.clone(), None, auth.is_admin, auth.is_admin || auth.can_impersonate),
     };
     Json(serde_json::json!({"user": {"id": id, "sub": auth.oidc_sub, "effective_id": auth.effective_user_id.to_string(), "email": email, "display_name": name, "avatar_url": avatar, "is_admin": is_admin, "can_impersonate": can_imp, "impersonating": auth.impersonating, "via": auth.via}}))
@@ -493,13 +493,26 @@ pub async fn h_stats(State(state): State<AppState>, Extension(auth): Extension<A
     Json(serde_json::json!({"items": c_items, "links": c_links, "folders": c_folders, "tags": c_tags}))
 }
 
-pub async fn h_users(State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
+#[derive(Debug, Deserialize)]
+pub struct UsersQuery { pub q: Option<String> }
+
+pub async fn h_users(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Query(q): Query<UsersQuery>) -> impl IntoResponse {
     if !auth.is_admin && !auth.can_impersonate {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"admin only"}))).into_response();
     }
     #[derive(sqlx::FromRow, serde::Serialize)]
     struct Row { id: Uuid, oidc_sub: String, email: String, display_name: Option<String>, is_admin: bool, can_impersonate: bool }
-    let rows = sqlx::query_as::<_, Row>("SELECT id, oidc_sub, email, display_name, is_admin, can_impersonate FROM users ORDER BY email").fetch_all(&state.pool).await.unwrap_or_default();
+    let term = q.q.unwrap_or_default().trim().to_string();
+    let rows = if term.is_empty() {
+        sqlx::query_as::<_, Row>("SELECT id, oidc_sub, email, display_name, is_admin, can_impersonate FROM users WHERE oidc_sub <> 'dev-user' ORDER BY is_admin DESC, email LIMIT 200").fetch_all(&state.pool).await.unwrap_or_default()
+    } else {
+        let like = format!("%{}%", term);
+        sqlx::query_as::<_, Row>(
+            "SELECT id, oidc_sub, email, display_name, is_admin, can_impersonate FROM users
+             WHERE oidc_sub <> 'dev-user' AND (email ILIKE $1 OR coalesce(display_name,'') ILIKE $1)
+             ORDER BY is_admin DESC, email LIMIT 200"
+        ).bind(like).fetch_all(&state.pool).await.unwrap_or_default()
+    };
     Json(serde_json::json!({"users": rows})).into_response()
 }
 

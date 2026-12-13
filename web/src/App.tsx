@@ -3,6 +3,7 @@ import { api, hostOf, type Item, type ItemLink, type RecentGroups, type User } f
 import { Icon } from './icons'
 import { Palette, AddWizard, EditSheet } from './components'
 import { Library } from './Library'
+import { Admin } from './Admin'
 
 function useTheme() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -45,7 +46,6 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [toastOut, setToastOut] = useState(false)
   const [menu, setMenu] = useState(false)
-  const [allUsers, setAllUsers] = useState<any[]>([])
   const [paletteActive, setPaletteActive] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const toastTimer = useRef<number | undefined>(undefined)
@@ -72,6 +72,7 @@ export default function App() {
       try {
         const m = await api.me()
         setUser(m.user)
+        if (!m.user.impersonating) localStorage.removeItem('imp_email')
         await load()
       } catch (e: any) {
         if (e.status !== 401) setErr(e.message)
@@ -80,12 +81,12 @@ export default function App() {
   }, [load])
 
   useEffect(() => {
-    document.title = path.startsWith('/library') ? 'Library' : 'Home'
+    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'Home'
   }, [path])
 
   useEffect(() => {
-    if (menu && user?.can_impersonate) api.users().then(r => setAllUsers(r.users)).catch(() => {})
-  }, [menu, user?.can_impersonate])
+    if (user && path.startsWith('/admin') && !user.can_impersonate) go('/')
+  }, [user, path, go])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -164,7 +165,7 @@ export default function App() {
 
   const impersonate = (email: string) => {
     localStorage.setItem('imp_email', email)
-    window.location.reload()
+    window.location.href = '/'
   }
   const exitImpersonate = () => {
     localStorage.removeItem('imp_email')
@@ -191,6 +192,7 @@ export default function App() {
   }
 
   const onLibrary = path.startsWith('/library')
+  const onAdmin = path.startsWith('/admin')
 
   return (
     <div>
@@ -216,10 +218,12 @@ export default function App() {
         <button className="iconbtn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Theme">
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
         </button>
-        <button className="btn primary labeled" onClick={() => { setAddUrl(''); setAddOpen(true) }}>
-          <Icon name="plus" size={15} />
-          <span className="txt">Add</span>
-        </button>
+        {!onAdmin && (
+          <button className="btn primary labeled" onClick={() => { setAddUrl(''); setAddOpen(true) }}>
+            <Icon name="plus" size={15} />
+            <span className="txt">Add</span>
+          </button>
+        )}
         <div style={{ position: 'relative' }}>
           <button className="iconbtn" onClick={() => setMenu(m => !m)} aria-label="Account">
             <Icon name="user" size={18} />
@@ -232,15 +236,10 @@ export default function App() {
                   <b>{user.display_name || user.email}</b>
                   <span>{user.email}</span>
                 </div>
-                {user.can_impersonate && allUsers.filter(u => u.email !== user.email).length > 0 && (
-                  <>
-                    <div className="mlabel">Impersonate</div>
-                    {allUsers.filter(u => u.email !== user.email).slice(0, 5).map(u => (
-                      <button key={u.id} onClick={() => impersonate(u.email)}>
-                        <Icon name="eye" size={15} /> {u.email}
-                      </button>
-                    ))}
-                  </>
+                {user.can_impersonate && (
+                  <button onClick={() => { setMenu(false); go('/admin') }}>
+                    <Icon name="users" size={15} /> Users
+                  </button>
                 )}
                 <button onClick={() => { window.location.href = '/auth/logout' }}>
                   <Icon name="logout" size={15} /> Sign out
@@ -261,7 +260,9 @@ export default function App() {
         </div>
       )}
 
-      {onLibrary ? (
+      {onAdmin && user.can_impersonate ? (
+        <Admin user={user} onImpersonate={impersonate} />
+      ) : onLibrary ? (
         <Library
           items={items}
           onOpen={openItem}
@@ -283,7 +284,7 @@ export default function App() {
         />
       )}
 
-      {!paletteActive && (
+      {!paletteActive && !onAdmin && (
         <button className="fab" onClick={() => { setAddUrl(''); setAddOpen(true) }} aria-label="Add">
           <Icon name="plus" size={20} />
         </button>
