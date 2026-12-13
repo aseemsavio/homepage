@@ -108,6 +108,7 @@ jobs:
             sleep 1
           done
           python3 tests/smoke.py
+          python3 tests/oauth_flow.py http://localhost:3000
           curl -fsS http://localhost:3000/metrics | grep -q 'http_requests_total'
           docker logs linq-ci 2>&1 | grep -q '"trace_id"'
 
