@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, hostOf, type Item, type User } from './api'
+import { api, hostOf, type Item, type ItemLink, type RecentEntry, type User } from './api'
 import { Icon } from './icons'
 import { Palette, AddWizard, EditSheet } from './components'
 import { Library } from './Library'
@@ -37,6 +37,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [items, setItems] = useState<Item[]>([])
+  const [recent, setRecent] = useState<RecentEntry[]>([])
   const [err, setErr] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [addUrl, setAddUrl] = useState('')
@@ -60,8 +61,9 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const it = await api.items()
+      const [it, rec] = await Promise.all([api.items(), api.recent(6)])
       setItems(it.items)
+      setRecent(rec.items)
     } catch (e: any) { if (e.status !== 401) setErr(e.message) }
   }, [])
 
@@ -102,11 +104,25 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [user, go])
 
-  const openItem = (it: Item) => {
-    const url = it.links[0]?.url
-    if (!url) { setEditItem(it); return }
-    window.open(url, '_blank', 'noopener')
+  const remember = (item: Item, link: ItemLink) => {
+    setRecent(prev => {
+      const rest = prev.filter(r => r.item.id !== item.id)
+      return [{ item, link_id: link.id }, ...rest].slice(0, 6)
+    })
+    api.recordRecent(item.id, link.id)
+      .then(() => api.recent(6))
+      .then(r => setRecent(r.items))
+      .catch(() => {})
   }
+
+  const openItem = (it: Item, link?: ItemLink) => {
+    const chosen = link || it.links[0]
+    if (!chosen) { setEditItem(it); return }
+    window.open(chosen.url, '_blank', 'noopener')
+    remember(it, chosen)
+  }
+
+  const recordLink = (it: Item, link: ItemLink) => { remember(it, link) }
 
   const copyItem = (it: Item) => {
     const url = it.links[0]?.url
@@ -257,11 +273,13 @@ export default function App() {
           onDelete={doDelete}
           onToggleFav={toggleFav}
           onCopy={copyItem}
+          onRecordLink={recordLink}
           onAdd={() => { setAddUrl(''); setAddOpen(true) }}
         />
       ) : (
         <Home
           items={items}
+          recent={recent}
           inputRef={inputRef}
           onOpen={openItem}
           onAdd={(q) => { setAddUrl(q); setAddOpen(true) }}
@@ -309,10 +327,11 @@ export default function App() {
   )
 }
 
-function Home({ items, inputRef, onOpen, onAdd, onPaletteChange }: {
+function Home({ items, recent, inputRef, onOpen, onAdd, onPaletteChange }: {
   items: Item[]
+  recent: RecentEntry[]
   inputRef: React.Ref<HTMLInputElement>
-  onOpen: (it: Item) => void
+  onOpen: (it: Item, link?: ItemLink) => void
   onAdd: (q: string) => void
   onPaletteChange?: (active: boolean) => void
 }) {
@@ -327,7 +346,7 @@ function Home({ items, inputRef, onOpen, onAdd, onPaletteChange }: {
   return (
     <main className="home" onPointerMove={onMove} ref={ref}>
       <div className="spotlight" />
-      <Palette items={items} onOpenItem={onOpen} onAdd={onAdd} inputRef={inputRef} onActiveChange={onPaletteChange} />
+      <Palette items={items} recent={recent} onOpenItem={onOpen} onAdd={onAdd} inputRef={inputRef} onActiveChange={onPaletteChange} />
     </main>
   )
 }

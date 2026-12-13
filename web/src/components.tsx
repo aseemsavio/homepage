@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { api, hostOf, detectType, type Item, type Folder } from './api'
+import { api, hostOf, detectType, normalizeUrl, type Item, type ItemLink, type RecentEntry } from './api'
 import { Icon, ICON_NAMES } from './icons'
 
 export function tileBg(_color: string) {
@@ -26,9 +26,10 @@ function useDebouncedSearch(q: string) {
   return { raw, loading }
 }
 
-export function Palette({ items, onOpenItem, onAdd, inputRef, autoFocus, onActiveChange }: {
+export function Palette({ items, recent, onOpenItem, onAdd, inputRef, autoFocus, onActiveChange }: {
   items: Item[]
-  onOpenItem: (it: Item) => void
+  recent: RecentEntry[]
+  onOpenItem: (it: Item, link?: ItemLink) => void
   onAdd: (q: string) => void
   inputRef: React.Ref<HTMLInputElement>
   autoFocus?: boolean
@@ -38,8 +39,10 @@ export function Palette({ items, onOpenItem, onAdd, inputRef, autoFocus, onActiv
   const [open, setOpen] = useState(false)
   const [focused, setFocused] = useState(false)
   const [active, setActive] = useState(0)
+  const [linkIdx, setLinkIdx] = useState(0)
   const [closing, setClosing] = useState(false)
   const localRef = useRef<HTMLInputElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const bindRef = (el: HTMLInputElement | null) => {
     localRef.current = el
     if (typeof inputRef === 'function') inputRef(el)
@@ -50,46 +53,89 @@ export function Palette({ items, onOpenItem, onAdd, inputRef, autoFocus, onActiv
   const { raw, loading } = useDebouncedSearch(q)
   const searching = q.trim().length > 0
 
-  const apps = useMemo(() => items.filter(i => i.type === 'app').sort(sortItems), [items])
-  const links = useMemo(() => items.filter(i => i.type !== 'app').sort(sortItems), [items])
-  const list: Item[] = searching ? (raw ?? []).map(r => r.item) : [...apps, ...links]
+  const recentList = useMemo(() => recent.slice(0, 6), [recent])
+  const recentDefault = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const r of recentList) if (!m.has(r.item.id)) m.set(r.item.id, r.link_id)
+    return m
+  }, [recentList])
+  const list: Item[] = searching ? (raw ?? []).map(r => r.item) : recentList.map(r => r.item)
 
   useEffect(() => { setActive(0) }, [q])
   useEffect(() => { if (open) setActive(0) }, [open])
+  useEffect(() => {
+    const p = panelRef.current
+    const el = p?.querySelector<HTMLElement>('.prow.active')
+    if (!p || !el) return
+    const top = el.offsetTop
+    if (top < p.scrollTop) p.scrollTop = Math.max(0, top - 8)
+    else if (top + el.offsetHeight > p.scrollTop + p.clientHeight) p.scrollTop = top + el.offsetHeight - p.clientHeight + 8
+  }, [active, list.length])
   useEffect(() => { onActiveChange?.(open) }, [open, onActiveChange])
   useEffect(() => () => { onActiveChange?.(false) }, [onActiveChange])
 
+  useEffect(() => {
+    if (!searching && list[active]) {
+      const it = list[active]
+      const wanted = recentDefault.get(it.id)
+      const idx = it.links.findIndex(l => l.id === wanted)
+      setLinkIdx(idx >= 0 ? idx : 0)
+    } else {
+      setLinkIdx(0)
+    }
+  }, [active, q, recentDefault])
+
   const close = () => { setClosing(true); setTimeout(() => { setOpen(false); setClosing(false) }, 130) }
 
-  const pick = (it: Item) => {
+  const pick = (it: Item, link?: ItemLink) => {
     if (closing) return
+    const chosen = link || it.links[linkIdx] || it.links[0]
     close()
-    onOpenItem(it)
+    setQ('')
+    onOpenItem(it, chosen)
     setFocused(false)
+    localRef.current?.blur()
   }
-  const create = () => { close(); onAdd(q.trim()); setFocused(false) }
+  const create = () => { const term = q.trim(); close(); setQ(''); onAdd(term); setFocused(false); localRef.current?.blur() }
 
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); if (!open) { setOpen(true); return } setActive(a => Math.min(a + 1, Math.max(list.length - 1, 0))) }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)) }
-    else if (e.key === 'Enter') {
+    const links = list[active]?.links || []
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      if (!open) { setOpen(true); return }
+      setActive(a => Math.min(a + 1, Math.max(list.length - 1, 0)))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActive(a => Math.max(a - 1, 0))
+    } else if (e.key === 'ArrowRight' && !searching && links.length > 1) {
+      e.preventDefault()
+      setLinkIdx(i => (i + 1) % links.length)
+    } else if (e.key === 'ArrowLeft' && !searching && links.length > 1) {
+      e.preventDefault()
+      setLinkIdx(i => (i - 1 + links.length) % links.length)
+    } else if (e.key === 'Enter') {
       e.preventDefault()
       if (list[active]) pick(list[active])
       else if (searching) create()
-    } else if (e.key === 'Escape') { e.preventDefault(); close(); (e.target as HTMLInputElement).blur(); setFocused(false) }
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); close(); (e.target as HTMLInputElement).blur(); setFocused(false)
+    }
   }
 
   const row = (it: Item, i: number) => {
     const tags = it.tags.slice(0, 2)
+    const isActive = i === active
+    const selected = isActive ? (it.links[linkIdx] || it.links[0]) : it.links[0]
     return (
-      <button
+      <div
         key={it.id}
-        className={`prow ${i === active ? 'active' : ''}`}
+        className={`prow ${isActive ? 'active' : ''}`}
         style={{ animationDelay: `${Math.min(i, 10) * 18}ms` }}
         onMouseEnter={() => setActive(i)}
-        onMouseDown={e => { e.preventDefault(); pick(it) }}
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => pick(it, selected)}
         role="option"
-        aria-selected={i === active}
+        aria-selected={isActive}
       >
         <span className="prow-bar" />
         <span className="prow-icon"><Icon name={it.icon} size={16} /></span>
@@ -101,19 +147,40 @@ export function Palette({ items, onOpenItem, onAdd, inputRef, autoFocus, onActiv
           <span className="prow-meta">
             <em>{it.folder_name || 'Home'}</em>
             {tags.length > 0 && <> · {tags.map(t => `#${t}`).join(' ')}</>}
-            {it.links.length > 1 && <> · {it.links.length} links</>}
           </span>
+          {it.links.length > 0 && (
+            <span className="prow-links">
+              {it.links.map((l, li) => (
+                <button
+                  key={l.id}
+                  type="button"
+                  className={`plink ${isActive && li === linkIdx ? 'on' : ''}`}
+                  tabIndex={-1}
+                  title={l.url}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={e => { e.stopPropagation(); pick(it, l) }}
+                >
+                  <Icon name="external" size={9} />
+                  <span className="pl">{l.label || hostOf(l.url)}</span>
+                  {l.tags[0] && l.tags[0].toLowerCase() !== (l.label || '').toLowerCase() && <span className="pt">{l.tags[0]}</span>}
+                </button>
+              ))}
+            </span>
+          )}
         </span>
         <span className="prow-enter"><Icon name="enter" size={14} /></span>
-      </button>
+      </div>
     )
   }
 
-  const showPanel = open && (focused || closing)
+  const showPanel = open && (focused || closing) && (searching || recentList.length > 0)
 
   return (
     <div className="palette-wrap">
-      <div className={`palette ${focused ? 'focused' : ''}`} onClick={() => setOpen(true)}>
+      <div
+        className={`palette ${focused ? 'focused' : ''}`}
+        onClick={() => { setOpen(true); setFocused(true); localRef.current?.focus() }}
+      >
         <span className="lead"><Icon name="search" size={19} /></span>
         <input
           ref={bindRef}
@@ -138,19 +205,19 @@ export function Palette({ items, onOpenItem, onAdd, inputRef, autoFocus, onActiv
 
       {showPanel && (
         <>
-          <div style={{ position: 'fixed', inset: 0, zIndex: 10 }} onMouseDown={() => { close(); setFocused(false) }} />
+          <div style={{ position: 'fixed', inset: 0, zIndex: 10 }} onMouseDown={() => { close(); setFocused(false); localRef.current?.blur() }} />
           <div
+            ref={panelRef}
             className={`palette-panel ${closing ? 'closing' : ''}`}
             role="listbox"
+            aria-label="Results"
             onMouseDown={e => e.preventDefault()}
             style={{ position: 'absolute', zIndex: 20 }}
           >
-            {!searching && list.length > 0 && (
+            {!searching && recentList.length > 0 && (
               <>
-                {apps.length > 0 && <div className="pgroup-label">Apps <span>{apps.length}</span></div>}
-                {apps.map((it, i) => row(it, i))}
-                {links.length > 0 && <div className="pgroup-label">Links <span>{links.length}</span></div>}
-                {links.map((it, i) => row(it, apps.length + i))}
+                <div className="pgroup-label">Recent <span>{recentList.length}</span></div>
+                {list.map((it, i) => row(it, i))}
               </>
             )}
 
@@ -171,15 +238,12 @@ export function Palette({ items, onOpenItem, onAdd, inputRef, autoFocus, onActiv
                 <span className="prow-enter"><Icon name="enter" size={14} /></span>
               </button>
             )}
-
-            {!searching && list.length === 0 && (
-              <div className="pempty">Nothing yet</div>
-            )}
           </div>
         </>
       )}
       <div className={`keyhints ${focused ? 'show' : ''}`}>
-        <span><b>↑</b><b>↓</b> Navigate</span>
+        <span><b>↑</b><b>↓</b> Items</span>
+        <span><b>←</b><b>→</b> Links</span>
         <span><b>↵</b> Open</span>
         <span><b>esc</b> Close</span>
       </div>
@@ -191,9 +255,10 @@ function sortItems(a: Item, b: Item) {
   return Number(b.is_favorite) - Number(a.is_favorite) || a.title.localeCompare(b.title)
 }
 
-export function ItemCard({ item, onOpen, onEdit, onDelete, onToggleFav, onCopy, index = 0 }: {
+export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleFav, onCopy, index = 0 }: {
   item: Item
   onOpen: (it: Item) => void
+  onOpenLink?: (it: Item, link: ItemLink) => void
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
@@ -256,7 +321,14 @@ export function ItemCard({ item, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
       {item.links.length > 0 && (
         <div className="chips">
           {item.links.map(l => (
-            <a key={l.id} className="chip-link" href={l.url} target="_blank" rel="noreferrer">
+            <a
+              key={l.id}
+              className="chip-link"
+              href={l.url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => onOpenLink?.(item, l)}
+            >
               <Icon name="external" size={11} />
               <span className="cl">{l.label || hostOf(l.url)}</span>
               {l.tags[0] && l.tags[0].toLowerCase() !== (l.label || '').toLowerCase() && <span className="ct">{l.tags[0]}</span>}
@@ -268,38 +340,103 @@ export function ItemCard({ item, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   )
 }
 
-export function SuggestInput({ value, onChange, kind, placeholder, multi }: {
+export function SuggestInput({ value, onChange, kind, placeholder, multi, onCreate, ariaLabel }: {
   value: string
   onChange: (s: string) => void
   kind: string
   placeholder?: string
   multi?: boolean
+  onCreate?: (name: string) => Promise<unknown> | void
+  ariaLabel?: string
 }) {
   const [opts, setOpts] = useState<string[]>([])
+  const [extra, setExtra] = useState<string[]>([])
   const [open, setOpen] = useState(false)
+  const [creating, setCreating] = useState(false)
+
   useEffect(() => {
     let live = true
-    api.suggest(kind, value).then(r => { if (live) setOpts(r.suggestions.filter(s => s !== value)) }).catch(() => {})
+    api.suggest(kind, value)
+      .then(r => { if (live) setOpts(r.suggestions) })
+      .catch(() => {})
     return () => { live = false }
   }, [value, kind])
+
+  const current = (multi ? (value.split(',').pop() || '') : value).trim()
+  const suggestions = useMemo(() => {
+    const seen = new Set<string>()
+    return [...opts, ...extra].filter(v => {
+      if (!v || seen.has(v.toLowerCase())) return false
+      seen.add(v.toLowerCase())
+      return true
+    })
+  }, [opts, extra])
+  const exact = suggestions.some(v => v.toLowerCase() === current.toLowerCase())
+  const canCreate = !!onCreate && current.length > 0 && !exact
+  const filtered = suggestions.filter(v => current === '' || v.toLowerCase().includes(current.toLowerCase()))
+
   const accept = (o: string) => {
-    if (multi) { const parts = value.split(','); parts[parts.length - 1] = o; onChange(parts.join(', ')) }
-    else onChange(o)
+    if (multi) {
+      const parts = value.split(',')
+      parts[parts.length - 1] = o
+      onChange(parts.join(', '))
+    } else {
+      onChange(o)
+    }
     setOpen(false)
   }
+
+  const commit = async () => {
+    if (!canCreate || creating) return
+    setCreating(true)
+    try {
+      await onCreate!(current)
+      setExtra(prev => [...prev, current])
+      if (multi) {
+        const parts = value.split(',')
+        parts[parts.length - 1] = current
+        onChange(parts.join(', ') + ', ')
+      } else {
+        onChange(current)
+      }
+      setOpen(false)
+    } catch {
+      // keep the field and the menu as they are
+    } finally {
+      setCreating(false)
+    }
+  }
+
   return (
     <div className="suggest">
       <input
         className="inp"
         value={value}
         placeholder={placeholder}
+        aria-label={ariaLabel || placeholder || kind}
+        autoComplete="off"
         onChange={e => onChange(e.target.value)}
         onFocus={() => setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 140)}
+        onKeyDown={e => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            if (exact) { accept(current); return }
+            if (canCreate) commit()
+            else setOpen(false)
+          } else if (e.key === 'Escape') {
+            setOpen(false)
+          }
+        }}
       />
-      {open && opts.length > 0 && (
+      {open && (filtered.length > 0 || canCreate) && (
         <div className="suggest-list">
-          {opts.slice(0, 8).map(o => (
+          {canCreate && (
+            <button type="button" className="suggest-create" onMouseDown={e => { e.preventDefault(); commit() }} disabled={creating}>
+              <Icon name="plus" size={13} /> Create “{current}”
+            </button>
+          )}
+          {filtered.slice(0, 8).map(o => (
             <button key={o} type="button" onMouseDown={e => { e.preventDefault(); accept(o) }}>{o}</button>
           ))}
         </div>
@@ -309,24 +446,67 @@ export function SuggestInput({ value, onChange, kind, placeholder, multi }: {
 }
 
 function IconRow({ value, onChange }: { value: string; onChange: (s: string) => void }) {
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const inputRef = useRef<HTMLInputElement | null>(null)
   const selRef = useRef<HTMLButtonElement | null>(null)
+
+  const list = useMemo(() => {
+    const term = q.trim().toLowerCase()
+    return term ? ICON_NAMES.filter(n => n.includes(term)) : ICON_NAMES
+  }, [q])
+
   useEffect(() => {
     selRef.current?.scrollIntoView({ inline: 'center', block: 'nearest' })
-  }, [value])
+  }, [value, q])
+
+  useEffect(() => {
+    if (open) inputRef.current?.focus()
+  }, [open])
+
   return (
-    <div className="icon-row">
-      {ICON_NAMES.map(n => (
+    <div className="icon-picker">
+      <div className="icon-bar">
         <button
-          key={n}
-          ref={n === value ? selRef : undefined}
           type="button"
-          className={n === value ? 'on' : ''}
-          onClick={() => onChange(n)}
-          aria-label={n}
+          className={`icon-search ${open ? 'on' : ''}`}
+          onClick={() => {
+            if (open) { setOpen(false); setQ('') }
+            else setOpen(true)
+          }}
+          aria-label="Search icons"
+          aria-expanded={open}
         >
-          <Icon name={n} size={16} />
+          <Icon name="search" size={15} />
         </button>
-      ))}
+        <input
+          ref={inputRef}
+          className={`icon-filter ${open ? 'open' : ''}`}
+          value={q}
+          tabIndex={open ? 0 : -1}
+          onChange={e => setQ(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Escape') { setOpen(false); setQ('') } }}
+          placeholder="Filter"
+          aria-label="Filter icons"
+          autoComplete="off"
+        />
+        <div className="icon-scroll">
+          {list.map((n, i) => (
+            <button
+              key={`${q}-${n}`}
+              ref={n === value ? selRef : undefined}
+              type="button"
+              className={`icon-cell ${n === value ? 'on' : ''}`}
+              style={{ animationDelay: `${Math.min(i, 14) * 14}ms` }}
+              onClick={() => onChange(n)}
+              aria-label={n}
+            >
+              <Icon name={n} size={16} />
+            </button>
+          ))}
+          {list.length === 0 && <span className="icon-none">None</span>}
+        </div>
+      </div>
     </div>
   )
 }
@@ -378,7 +558,7 @@ export function AddWizard({ onClose, onCreated, initialUrl }: {
     setErr('')
     const raw = url.trim()
     if (!raw) { setErr('Enter a link'); return }
-    const norm = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+    const norm = normalizeUrl(raw)
     try { new URL(norm) } catch { setErr('Invalid link'); return }
     setUrl(norm)
     if (!title.trim()) setTitle(hostOf(norm))
@@ -420,14 +600,18 @@ export function AddWizard({ onClose, onCreated, initialUrl }: {
                 className="inp"
                 value={url}
                 onChange={e => setUrl(e.target.value)}
-                placeholder="https://"
+                aria-label="Link"
+                placeholder="https:// or 192.168.1.10"
                 onKeyDown={e => e.key === 'Enter' && next()}
                 inputMode="url"
                 autoCapitalize="off"
                 autoCorrect="off"
                 spellCheck={false}
               />
-              <div className="hint">Type: {detectType(url || 'https://x') === 'app' ? 'App' : 'Link'}</div>
+              <div className="hint">
+                {url.trim() ? normalizeUrl(url) : 'https'}
+                <span style={{ marginLeft: 8 }}>{detectType(normalizeUrl(url || 'https://x')) === 'app' ? 'App' : 'Link'}</span>
+              </div>
             </div>
           )}
 
@@ -441,6 +625,7 @@ export function AddWizard({ onClose, onCreated, initialUrl }: {
                   value={title}
                   onChange={e => setTitle(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && create()}
+                  aria-label="Title"
                   placeholder="Name"
                 />
               </div>
@@ -456,16 +641,16 @@ export function AddWizard({ onClose, onCreated, initialUrl }: {
               <div className="row2">
                 <div className="field">
                   <label>Folder <span className="opt">optional</span></label>
-                  <SuggestInput value={folder} onChange={setFolder} kind="folder" placeholder="Home" />
+                  <SuggestInput value={folder} onChange={setFolder} kind="folder" placeholder="Home" ariaLabel="Folder" onCreate={(v) => api.createFolder({ name: v })} />
                 </div>
                 <div className="field">
                   <label>Tags <span className="opt">optional</span></label>
-                  <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" />
+                  <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" ariaLabel="Tags" onCreate={(v) => api.createTag(v)} />
                 </div>
               </div>
               <div className="field">
                 <label>Note <span className="opt">optional</span></label>
-                <textarea className="inp" value={desc} onChange={e => setDesc(e.target.value)} placeholder="Short note" />
+                <textarea className="inp" value={desc} onChange={e => setDesc(e.target.value)} aria-label="Note" placeholder="Short note" />
               </div>
             </>
           )}
@@ -504,7 +689,13 @@ export function EditSheet({ item, onClose, onSaved, onDeleted }: {
   const [newLabel, setNewLabel] = useState('')
   const [newTags, setNewTags] = useState('')
   const [busy, setBusy] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [linkErr, setLinkErr] = useState('')
+  const urlRef = useRef<HTMLInputElement | null>(null)
   const parse = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean)
+
+  useEffect(() => { if (addOpen) urlRef.current?.focus() }, [addOpen])
 
   const save = async () => {
     setBusy(true)
@@ -517,11 +708,32 @@ export function EditSheet({ item, onClose, onSaved, onDeleted }: {
     } finally { setBusy(false) }
   }
 
+  const closeAdd = () => {
+    setAddOpen(false); setNewUrl(''); setNewLabel(''); setNewTags(''); setLinkErr('')
+  }
+
   const addLink = async () => {
-    if (!newUrl.trim()) return
-    const url = /^https?:\/\//i.test(newUrl) ? newUrl : `https://${newUrl}`
-    const r = await api.addLink(item.id, { url, label: newLabel || undefined, tags: parse(newTags) })
-    setLinks(r.item.links); setNewUrl(''); setNewLabel(''); setNewTags('')
+    const raw = newUrl.trim()
+    if (!raw) return
+    const url = normalizeUrl(raw)
+    try { new URL(url) } catch { setLinkErr('Invalid link'); return }
+    setAdding(true); setLinkErr('')
+    try {
+      const r = await api.addLink(item.id, { url, label: newLabel.trim() || undefined, tags: parse(newTags) })
+      setLinks(r.item.links)
+      closeAdd()
+    } catch {
+      setLinkErr('Could not add link')
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const removeLink = async (id: string) => {
+    try {
+      const r = await api.removeLink(item.id, id)
+      setLinks(r.item.links)
+    } catch { /* keep list as is */ }
   }
 
   return (
@@ -535,7 +747,7 @@ export function EditSheet({ item, onClose, onSaved, onDeleted }: {
         <div className="sheet-body">
           <div className="field">
             <label>Title</label>
-            <input className="inp" value={title} onChange={e => setTitle(e.target.value)} />
+            <input className="inp" value={title} onChange={e => setTitle(e.target.value)} aria-label="Title" />
           </div>
           <div className="field">
             <label>Icon</label>
@@ -544,44 +756,85 @@ export function EditSheet({ item, onClose, onSaved, onDeleted }: {
           <div className="row2">
             <div className="field">
               <label>Folder</label>
-              <SuggestInput value={folder} onChange={setFolder} kind="folder" placeholder="Home" />
+              <SuggestInput value={folder} onChange={setFolder} kind="folder" placeholder="Home" ariaLabel="Folder" onCreate={(v) => api.createFolder({ name: v })} />
             </div>
             <div className="field">
               <label>Tags</label>
-              <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" />
+              <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" ariaLabel="Tags" onCreate={(v) => api.createTag(v)} />
             </div>
           </div>
           <div className="field">
             <label>Note</label>
-            <textarea className="inp" value={desc} onChange={e => setDesc(e.target.value)} placeholder="Short note" />
+            <textarea className="inp" value={desc} onChange={e => setDesc(e.target.value)} aria-label="Note" placeholder="Short note" />
           </div>
 
-          <div className="field">
-            <label>Links <span className="opt">{links.length}</span></label>
-            {links.map(l => (
-              <div key={l.id} className="link-row">
-                <span className="lm">
-                  <div className="lt">{l.label || hostOf(l.url)}</div>
-                  <div className="lu">{l.url}</div>
-                </span>
-                {l.tags.length > 0 && <span className="tag">{l.tags[0]}</span>}
-                <button
-                  className="iconbtn"
-                  aria-label="Remove link"
-                  onClick={async () => { const r = await api.removeLink(item.id, l.id); setLinks(r.item.links) }}
-                >
-                  <Icon name="x" size={15} />
-                </button>
-              </div>
-            ))}
-            <div className="link-add">
-              <input className="inp" value={newUrl} onChange={e => setNewUrl(e.target.value)} placeholder="https://" />
-              <div className="pair">
-                <input className="inp" value={newLabel} onChange={e => setNewLabel(e.target.value)} placeholder="Label" />
-                <input className="inp" value={newTags} onChange={e => setNewTags(e.target.value)} placeholder="Tags" />
-              </div>
-              <button className="btn ghost" onClick={addLink}><Icon name="plus" size={14} /> Add link</button>
+          <div className="field links-field">
+            <div className="links-head">
+              <label>Links</label>
+              <span className="opt">{links.length}</span>
             </div>
+
+            <div className="link-list">
+              {links.map((l, i) => (
+                <div key={l.id} className="link-card">
+                  <span className="link-ic"><Icon name={l.icon || 'external'} size={14} /></span>
+                  <span className="link-info">
+                    <span className="link-top">
+                      <span className="link-label">{l.label || hostOf(l.url)}</span>
+                      {i === 0 && <span className="mini">Primary</span>}
+                    </span>
+                    <span className="link-url">{l.url}</span>
+                    {l.tags.some(t => t.toLowerCase() !== (l.label || '').toLowerCase()) && (
+                      <span className="link-tags">
+                        {l.tags
+                          .filter(t => t.toLowerCase() !== (l.label || '').toLowerCase())
+                          .map(t => <span key={t} className="tag">{t}</span>)}
+                      </span>
+                    )}
+                  </span>
+                  <button className="link-remove" onClick={() => removeLink(l.id)} aria-label={`Remove ${l.label || l.url}`}>
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
+              ))}
+              {links.length === 0 && <div className="link-empty">No links</div>}
+            </div>
+
+            {!addOpen && (
+              <button className="link-add-trigger" onClick={() => setAddOpen(true)}>
+                <span className="plus"><Icon name="plus" size={14} /></span>
+                Add link
+              </button>
+            )}
+
+            {addOpen && (
+              <div className="link-add-panel">
+                <input
+                  ref={urlRef}
+                  className="inp"
+                  value={newUrl}
+                  onChange={e => setNewUrl(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') { e.preventDefault(); addLink() }
+                    else if (e.key === 'Escape') { e.preventDefault(); closeAdd() }
+                  }}
+                  placeholder="https:// or 192.168.1.10"
+                  aria-label="Link URL"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                />
+                {linkErr && <div className="error-line" style={{ textAlign: 'left' }}>{linkErr}</div>}
+                <div className="link-add-actions">
+                  <button className="btn ghost" onClick={closeAdd} disabled={adding}>Cancel</button>
+                  <button className="btn primary" onClick={addLink} disabled={adding || !newUrl.trim()}>{adding ? 'Adding' : 'Add'}</button>
+                </div>
+                <div className="pair">
+                  <input className="inp" value={newLabel} onChange={e => setNewLabel(e.target.value)} aria-label="Link label" placeholder="Label" />
+                  <input className="inp" value={newTags} onChange={e => setNewTags(e.target.value)} aria-label="Link tags" placeholder="Tags" />
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

@@ -21,6 +21,31 @@ pub fn detect_type(url: &str) -> String {
     "app".to_string()
 }
 
+/// Ensure a stored URL always carries a scheme. IP addresses and localhost
+/// default to http, everything else defaults to https, existing schemes win.
+pub fn normalize_url(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() { return String::new(); }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return s.to_string();
+    }
+    let without_slashes = s.trim_start_matches("//");
+    let authority = without_slashes.split(['/', '?', '#']).next().unwrap_or(without_slashes);
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().map(|h| format!("{}]", h)).unwrap_or_else(|| authority.to_string())
+    } else {
+        authority.split(':').next().unwrap_or(authority).to_string()
+    };
+    let host_trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    let is_ipv4 = host_trimmed.split('.').count() == 4
+        && host_trimmed.split('.').all(|p| !p.is_empty() && p.parse::<u8>().is_ok());
+    let is_ipv6 = host.starts_with('[') || host_trimmed.matches(':').count() >= 2;
+    let is_localhost = host_trimmed.eq_ignore_ascii_case("localhost");
+    let scheme = if is_ipv4 || is_ipv6 || is_localhost { "http" } else { "https" };
+    format!("{}://{}", scheme, without_slashes)
+}
+
 pub fn guess_icon(url: &str, title: &str) -> String {
     let t = format!("{} {}", url, title).to_lowercase();
     let hosts: &[(&str, &str)] = &[
@@ -215,7 +240,7 @@ pub async fn h_create_item(State(state): State<AppState>, Extension(auth): Exten
     let title = input.title.trim().to_string();
     if title.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"title required"}))).into_response(); }
     let links = input.links.unwrap_or_default();
-    let url0 = if !links.is_empty() { links[0].url.clone() } else { input.url.clone().unwrap_or_default() };
+    let url0 = if !links.is_empty() { normalize_url(&links[0].url) } else { normalize_url(input.url.as_deref().unwrap_or("")) };
     let type_ = input.type_.clone().unwrap_or_else(|| if !url0.is_empty() { detect_type(&url0) } else { "app".to_string() });
     let icon = input.icon.clone().unwrap_or_else(|| if !url0.is_empty() { guess_icon(&url0, &title) } else { "globe".to_string() });
     let color = input.color.clone().unwrap_or_else(|| "#0a0a0a".to_string());
@@ -239,7 +264,7 @@ pub async fn h_create_item(State(state): State<AppState>, Extension(auth): Exten
         }
     }
     for (idx, l) in all_links.iter().enumerate() {
-        let url = l.url.trim().to_string();
+        let url = normalize_url(&l.url);
         if url.is_empty() { continue; }
         let tags = norm_tags(l.tags.clone());
         let tags_text = tags.join(" ");
@@ -254,7 +279,7 @@ pub async fn h_create_item(State(state): State<AppState>, Extension(auth): Exten
 }
 
 pub async fn h_quick_create(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<QuickCreateInput>) -> impl IntoResponse {
-    let url = input.url.trim().to_string();
+    let url = normalize_url(&input.url);
     if url.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"url required"}))).into_response(); }
     // basic validation: require scheme or host
     let title = input.title.unwrap_or_else(|| {
@@ -316,7 +341,7 @@ pub async fn h_delete_item(Path(id): Path<Uuid>, State(state): State<AppState>, 
 }
 
 pub async fn h_add_link(Path(id): Path<Uuid>, State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<CreateLinkInput>) -> impl IntoResponse {
-    let url = input.url.trim().to_string();
+    let url = normalize_url(&input.url);
     if url.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"url required"}))).into_response(); }
     let item = fetch_item(&state.pool, auth.effective_user_id, id).await;
     if item.is_none() { return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"item not found"}))).into_response(); }
@@ -464,4 +489,53 @@ pub async fn h_users(State(state): State<AppState>, Extension(auth): Extension<A
     struct Row { id: Uuid, oidc_sub: String, email: String, display_name: Option<String>, is_admin: bool, can_impersonate: bool }
     let rows = sqlx::query_as::<_, Row>("SELECT id, oidc_sub, email, display_name, is_admin, can_impersonate FROM users ORDER BY email").fetch_all(&state.pool).await.unwrap_or_default();
     Json(serde_json::json!({"users": rows})).into_response()
+}
+
+pub async fn h_create_tag(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<UpsertTagInput>) -> impl IntoResponse {
+    let name = input.name.trim().to_string();
+    if name.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"name required"}))).into_response(); }
+    let _ = ensure_tag(&state.pool, auth.effective_user_id, &name).await;
+    #[derive(sqlx::FromRow, serde::Serialize)]
+    struct Row { id: Uuid, name: String, color: Option<String> }
+    let rows = sqlx::query_as::<_, Row>("SELECT id,name,color FROM tags WHERE owner_id=$1 ORDER BY name").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+    (StatusCode::OK, Json(serde_json::json!({"tags": rows}))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecentInput { pub item_id: Uuid, pub link_id: Uuid }
+
+pub async fn h_record_recent(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<RecentInput>) -> impl IntoResponse {
+    let link: Option<Uuid> = sqlx::query_scalar(
+        "SELECT l.id FROM item_links l JOIN items i ON i.id=l.item_id WHERE l.id=$1 AND l.item_id=$2 AND i.owner_id=$3"
+    ).bind(input.link_id).bind(input.item_id).bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten();
+    if link.is_none() { return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"link not found"}))).into_response(); }
+    let _ = sqlx::query(
+        r#"INSERT INTO recent_links (user_id, item_id, link_id, accessed_at) VALUES ($1,$2,$3,now())
+           ON CONFLICT (user_id, link_id) DO UPDATE SET accessed_at=now(), item_id=excluded.item_id"#
+    ).bind(auth.effective_user_id).bind(input.item_id).bind(input.link_id).execute(&state.pool).await;
+    (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecentQuery { pub limit: Option<i64> }
+
+pub async fn h_recent(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Query(q): Query<RecentQuery>) -> impl IntoResponse {
+    let limit = q.limit.unwrap_or(6).clamp(1, 20) as usize;
+    #[derive(sqlx::FromRow)]
+    struct Row { item_id: Uuid, link_id: Uuid }
+    let rows = sqlx::query_as::<_, Row>(
+        r#"SELECT r.item_id, r.link_id FROM recent_links r
+           JOIN items i ON i.id=r.item_id
+           WHERE r.user_id=$1 ORDER BY r.accessed_at DESC LIMIT 80"#
+    ).bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for r in rows {
+        if !seen.insert(r.item_id) { continue; }
+        if let Some(item) = fetch_item(&state.pool, auth.effective_user_id, r.item_id).await {
+            out.push(serde_json::json!({"item": item, "link_id": r.link_id}));
+        }
+        if out.len() >= limit { break; }
+    }
+    Json(serde_json::json!({"items": out, "count": out.len()}))
 }

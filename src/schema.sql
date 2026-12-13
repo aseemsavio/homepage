@@ -121,3 +121,11 @@ CREATE INDEX IF NOT EXISTS trg_items_title ON items USING gin (title gin_trgm_op
 CREATE INDEX IF NOT EXISTS trg_items_desc ON items USING gin ((coalesce(description,'')) gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS trg_links_url ON item_links USING gin (url gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS trg_links_tags ON item_links USING gin (tags_text gin_trgm_ops);
+CREATE TABLE IF NOT EXISTS recent_links (
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  link_id UUID NOT NULL REFERENCES item_links(id) ON DELETE CASCADE,
+  accessed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, link_id)
+);
+CREATE INDEX IF NOT EXISTS idx_recent_user_time ON recent_links(user_id, accessed_at DESC);

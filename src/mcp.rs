@@ -107,13 +107,15 @@ async fn call_tool(state: &AppState, auth: crate::auth::AuthUser, name: &str, ar
                 for t in tags { if let Some(n) = t.as_str() { if let Some(tid) = ensure_tag(pool, owner, n).await { let _ = sqlx::query("INSERT INTO item_tags (item_id, tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(tid).execute(pool).await; } } }
             }
             for (idx, l) in links.iter().enumerate() {
+                let url = normalize_url(&l.url);
+                if url.is_empty() { continue; }
                 let tags = norm_tags(l.tags.clone());
-                let _ = sqlx::query("INSERT INTO item_links (id, item_id, url, label, icon, tags, tags_text, sort_order) VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7) ON CONFLICT (item_id, url) DO NOTHING").bind(id).bind(&l.url).bind(l.label.as_deref()).bind(l.icon.as_deref()).bind(&tags).bind(tags.join(" ")).bind(idx as i32).execute(pool).await;
+                let _ = sqlx::query("INSERT INTO item_links (id, item_id, url, label, icon, tags, tags_text, sort_order) VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7) ON CONFLICT (item_id, url) DO NOTHING").bind(id).bind(&url).bind(l.label.as_deref()).bind(l.icon.as_deref()).bind(&tags).bind(tags.join(" ")).bind(idx as i32).execute(pool).await;
             }
             match fetch_item(pool, owner, id).await { Some(item) => json!({"content":[{"type":"text","text": serde_json::to_string_pretty(&item).unwrap()}], "structuredContent": {"item": item}}), None => err("create failed") }
         }
         "quick_create" => {
-            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let url = normalize_url(args.get("url").and_then(|v| v.as_str()).unwrap_or(""));
             if url.is_empty() { return err("url required"); }
             // reuse create_item path via direct call with synthesized args
             let mut new_args = args.clone();
@@ -150,7 +152,7 @@ async fn call_tool(state: &AppState, auth: crate::auth::AuthUser, name: &str, ar
         }
         "add_link" => {
             let id = match args.get("id").and_then(|v| v.as_str()).and_then(|s| s.parse::<Uuid>().ok()) { Some(x) => x, None => return err("id required") };
-            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let url = normalize_url(args.get("url").and_then(|v| v.as_str()).unwrap_or(""));
             if url.is_empty() { return err("url required"); }
             let tags = args.get("tags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>()).unwrap_or_default();
             let _ = sqlx::query("INSERT INTO item_links (id, item_id, url, label, icon, tags, tags_text, sort_order) VALUES (gen_random_uuid(),$1,$2,$3,$4,$5,$6, (SELECT coalesce(max(sort_order),0)+1 FROM item_links WHERE item_id=$1)) ON CONFLICT (item_id, url) DO UPDATE SET label=excluded.label, icon=excluded.icon, tags=excluded.tags, tags_text=excluded.tags_text, updated_at=now()").bind(id).bind(&url).bind(args.get("label").and_then(|v| v.as_str())).bind(args.get("icon").and_then(|v| v.as_str())).bind(&tags).bind(tags.join(" ")).execute(pool).await;

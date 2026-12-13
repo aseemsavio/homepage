@@ -3,6 +3,7 @@ export type Item = { id: string; folder_id: string | null; folder_name: string |
 export type Folder = { id: string; name: string; color: string | null; icon: string | null; sort_order: number; is_default: boolean }
 export type Tag = { id: string; name: string; color: string | null }
 export type User = { id: string; sub: string; effective_id: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; impersonating: string | null; via: string }
+export type RecentEntry = { item: Item; link_id: string }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const imp = localStorage.getItem('imp_email') || ''
@@ -13,6 +14,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   if (!r.ok) { const e = new Error(j?.error || `request failed ${r.status}`) as Error & {status:number}; e.status = r.status; (e as any).body = j; throw e }
   return j as T
 }
+
 export const api = {
   me: () => req<{user: User}>('/api/me'),
   items: (q?: string) => req<{items: Item[]; count: number}>(`/api/items${q ? '?' + q : ''}`),
@@ -27,11 +29,32 @@ export const api = {
   createFolder: (body: any) => req<{folders: Folder[]}>('/api/folders', { method: 'POST', body: JSON.stringify(body) }),
   deleteFolder: (id: string) => req<{ok: boolean}>(`/api/folders/${id}`, { method: 'DELETE' }),
   tags: () => req<{tags: Tag[]}>('/api/tags'),
+  createTag: (name: string) => req<{tags: Tag[]}>('/api/tags', { method: 'POST', body: JSON.stringify({ name }) }),
   search: (q: string) => req<{items: {score:number; item: Item}[]; count:number; query:string}>(`/api/search?q=${encodeURIComponent(q)}`),
   suggest: (kind: string, q: string) => req<{suggestions: string[]}>(`/api/autocomplete?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`),
+  recent: (limit = 6) => req<{items: RecentEntry[]; count: number}>(`/api/recent?limit=${limit}`),
+  recordRecent: (item_id: string, link_id: string) => req<{ok: boolean}>('/api/recent', { method: 'POST', body: JSON.stringify({ item_id, link_id }) }),
   stats: () => req<{items:number; links:number}>('/api/stats'),
   users: () => req<{users: any[]}>('/api/users'),
 }
+
 export function hostOf(u: string) { try { return new URL(u).hostname.replace(/^www\./,'') } catch { return u } }
 export function favTitle(u: string) { try { return new URL(u).hostname.replace(/^www\./,'') } catch { return u.slice(0,48) } }
 export function detectType(url: string) { try { const u = new URL(url); const segs = u.pathname.split('/').filter(Boolean); return segs.length <= 1 ? 'app' : 'link' } catch { return 'app' } }
+
+export function normalizeUrl(raw: string) {
+  const s = raw.trim()
+  if (!s) return ''
+  if (/^https?:\/\//i.test(s)) return s
+  const withoutSlashes = s.replace(/^\/\//, '')
+  const authority = withoutSlashes.split(/[/?#]/)[0] || withoutSlashes
+  const host = authority.startsWith('[')
+    ? authority.slice(0, authority.indexOf(']') + 1)
+    : authority.split(':')[0]
+  const bare = host.replace(/^\[|\]$/g, '')
+  const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(bare) && bare.split('.').every(p => Number(p) <= 255)
+  const isIpv6 = host.startsWith('[') || bare.split(':').length >= 3
+  const isLocalhost = bare.toLowerCase() === 'localhost'
+  const scheme = isIpv4 || isIpv6 || isLocalhost ? 'http' : 'https'
+  return `${scheme}://${withoutSlashes}`
+}

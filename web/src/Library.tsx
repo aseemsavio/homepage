@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { hostOf, type Item } from './api'
+import type { Item, ItemLink } from './api'
 import { ItemCard } from './components'
 import { Icon } from './icons'
 
@@ -23,13 +23,14 @@ function byFolder(a: Item, b: Item) {
   return (a.folder_name || 'Home').localeCompare(b.folder_name || 'Home') || a.title.localeCompare(b.title)
 }
 
-export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, onAdd }: {
+export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
   items: Item[]
   onOpen: (it: Item) => void
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
   onCopy: (it: Item) => void
+  onRecordLink: (it: Item, link: ItemLink) => void
   onAdd: () => void
 }) {
   const [tab, setTab] = useState<'all' | 'app' | 'link'>('all')
@@ -104,6 +105,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
         if (total === 0) return null
         const size = sizes[t]
         const totalPages = size ? Math.max(1, Math.ceil(list.length / size)) : 1
+        if (list.length === 0 && tab === 'all') return null
         const page = Math.min(pages[t], totalPages)
         const slice = pageSlice(list, t)
         const groups: { name: string; items: Item[] }[] = []
@@ -153,6 +155,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
                       item={it}
                       index={i}
                       onOpen={onOpen}
+                      onOpenLink={onRecordLink}
                       onEdit={onEdit}
                       onDelete={onDelete}
                       onToggleFav={onToggleFav}
