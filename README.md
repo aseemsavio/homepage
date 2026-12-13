@@ -96,9 +96,9 @@ POST   /api/items/{id}/links          {url, label?, icon?, tags?}
 DELETE /api/items/{id}/links/{link_id}
 GET    /api/folders  POST /api/folders  DELETE /api/folders/{id}
 GET    /api/tags     POST /api/tags
-GET    /api/recent?limit=6     # recently opened links for the current user (UI only)
+GET    /api/recent            # 3 most used + 2 last used links (UI only)
 POST   /api/recent            {item_id, link_id}
-GET    /api/search?q=plx     # typo-tolerant over titles/links/descriptions/tags
+GET    /api/search?q=plx     # typo-tolerant across title, description, folder, tags, links and link labels/tags
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
 GET    /api/stats   GET /api/users (admin)
 ```
@@ -108,12 +108,12 @@ Impersonation: admins (`ADMIN_EMAILS` or `is_admin`) send `X-Impersonate-Email` 
 ## Frontend notes
 
 - Home is only a centered search bar. Focusing it shows recent links, not the full list. Typing searches titles, links, descriptions and tags through `/api/search` (fuzzy, typo tolerant). Enter opens the active result; with no match, Enter offers to add the query.
-- Recent rows list every link inside each item. Up and Down move between items, Left and Right choose the link, Enter opens it. Opening any link (palette, card chip, menu) records it through `/api/recent`. MCP has no access to recents.
+- Recent rows list every link inside each item, grouped as Most used (3) and Recent (2), with no more. Up and Down move between items, Left and Right choose the link, Enter opens it. Opening any link (palette, card chip, menu) records it through `/api/recent` and increments its access count. MCP has no access to recents.
 - URLs are normalized on save: IP addresses and localhost get `http://`, everything else gets `https://`, existing schemes are preserved. This applies to the UI and MCP. The database always stores a scheme.
 - Library (`/library`) groups items by folder, with tabs for All, Apps and Links. Each type has its own page size (12, 24, 48, All) and page controls.
 - Add sheet: paste link, name it and pick an icon, then optionally set folder, tags and note. Create is available as soon as the link and title exist.
 - The icon picker keeps a search button at its leading edge. It expands into a filter field and matching icons animate in.
-- Folder and tag fields create the missing value on Enter (or from the Create row), keep it in the field, and add it to the menu. Tags commit as a comma separated token.
+- Folder and tag fields create the missing value on Enter (or from the Create row), keep it in the field, and add it to the menu. Tags commit as a comma separated token and show a Tag created toast when the backend actually creates one.
 - Edit shows links as clear rows with a Primary badge, a trash button, and one Add link trigger that opens an inline URL, label and tags form.
 - Cards show icon, title, note, tags and every link with its label and link tag. The star toggles favorite; the menu holds Open, Copy, Edit and Delete.
 - Dark is the default theme; the toggle in the top bar switches to light and is remembered in `localStorage`.

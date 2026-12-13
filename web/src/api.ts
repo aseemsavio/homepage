@@ -3,7 +3,8 @@ export type Item = { id: string; folder_id: string | null; folder_name: string |
 export type Folder = { id: string; name: string; color: string | null; icon: string | null; sort_order: number; is_default: boolean }
 export type Tag = { id: string; name: string; color: string | null }
 export type User = { id: string; sub: string; effective_id: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; impersonating: string | null; via: string }
-export type RecentEntry = { item: Item; link_id: string }
+export type RecentEntry = { item: Item; link_id: string; access_count?: number }
+export type RecentGroups = { frequent: RecentEntry[]; recent: RecentEntry[]; count: number }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const imp = localStorage.getItem('imp_email') || ''
@@ -29,10 +30,10 @@ export const api = {
   createFolder: (body: any) => req<{folders: Folder[]}>('/api/folders', { method: 'POST', body: JSON.stringify(body) }),
   deleteFolder: (id: string) => req<{ok: boolean}>(`/api/folders/${id}`, { method: 'DELETE' }),
   tags: () => req<{tags: Tag[]}>('/api/tags'),
-  createTag: (name: string) => req<{tags: Tag[]}>('/api/tags', { method: 'POST', body: JSON.stringify({ name }) }),
+  createTag: (name: string) => req<{tags: Tag[]; created: boolean}>('/api/tags', { method: 'POST', body: JSON.stringify({ name }) }),
   search: (q: string) => req<{items: {score:number; item: Item}[]; count:number; query:string}>(`/api/search?q=${encodeURIComponent(q)}`),
   suggest: (kind: string, q: string) => req<{suggestions: string[]}>(`/api/autocomplete?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`),
-  recent: (limit = 6) => req<{items: RecentEntry[]; count: number}>(`/api/recent?limit=${limit}`),
+  recent: () => req<RecentGroups>('/api/recent'),
   recordRecent: (item_id: string, link_id: string) => req<{ok: boolean}>('/api/recent', { method: 'POST', body: JSON.stringify({ item_id, link_id }) }),
   stats: () => req<{items:number; links:number}>('/api/stats'),
   users: () => req<{users: any[]}>('/api/users'),

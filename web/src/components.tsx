@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { api, hostOf, detectType, normalizeUrl, type Item, type ItemLink, type RecentEntry } from './api'
+import { createPortal } from 'react-dom'
+import { api, hostOf, detectType, normalizeUrl, type Item, type ItemLink, type RecentGroups } from './api'
 import { Icon, ICON_NAMES } from './icons'
 
 export function tileBg(_color: string) {
@@ -28,7 +29,7 @@ function useDebouncedSearch(q: string) {
 
 export function Palette({ items, recent, onOpenItem, onAdd, inputRef, autoFocus, onActiveChange }: {
   items: Item[]
-  recent: RecentEntry[]
+  recent: RecentGroups
   onOpenItem: (it: Item, link?: ItemLink) => void
   onAdd: (q: string) => void
   inputRef: React.Ref<HTMLInputElement>
@@ -53,13 +54,15 @@ export function Palette({ items, recent, onOpenItem, onAdd, inputRef, autoFocus,
   const { raw, loading } = useDebouncedSearch(q)
   const searching = q.trim().length > 0
 
-  const recentList = useMemo(() => recent.slice(0, 6), [recent])
+  const frequent = recent.frequent
+  const recentList = recent.recent
+  const recentEntries = useMemo(() => [...frequent, ...recentList], [frequent, recentList])
   const recentDefault = useMemo(() => {
     const m = new Map<string, string>()
-    for (const r of recentList) if (!m.has(r.item.id)) m.set(r.item.id, r.link_id)
+    for (const r of recentEntries) if (!m.has(r.item.id)) m.set(r.item.id, r.link_id)
     return m
-  }, [recentList])
-  const list: Item[] = searching ? (raw ?? []).map(r => r.item) : recentList.map(r => r.item)
+  }, [recentEntries])
+  const list: Item[] = searching ? (raw ?? []).map(r => r.item) : recentEntries.map(r => r.item)
 
   useEffect(() => { setActive(0) }, [q])
   useEffect(() => { if (open) setActive(0) }, [open])
@@ -173,7 +176,7 @@ export function Palette({ items, recent, onOpenItem, onAdd, inputRef, autoFocus,
     )
   }
 
-  const showPanel = open && (focused || closing) && (searching || recentList.length > 0)
+  const showPanel = open && (focused || closing) && (searching || recentEntries.length > 0)
 
   return (
     <div className="palette-wrap">
@@ -214,10 +217,12 @@ export function Palette({ items, recent, onOpenItem, onAdd, inputRef, autoFocus,
             onMouseDown={e => e.preventDefault()}
             style={{ position: 'absolute', zIndex: 20 }}
           >
-            {!searching && recentList.length > 0 && (
+            {!searching && (frequent.length > 0 || recentList.length > 0) && (
               <>
-                <div className="pgroup-label">Recent <span>{recentList.length}</span></div>
-                {list.map((it, i) => row(it, i))}
+                {frequent.length > 0 && <div className="pgroup-label">Most used <span>{frequent.length}</span></div>}
+                {frequent.map((e, i) => row(e.item, i))}
+                {recentList.length > 0 && <div className="pgroup-label">Recent <span>{recentList.length}</span></div>}
+                {recentList.map((e, i) => row(e.item, frequent.length + i))}
               </>
             )}
 
@@ -265,8 +270,32 @@ export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleF
   onCopy: (it: Item) => void
   index?: number
 }) {
-  const [menu, setMenu] = useState(false)
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [removing, setRemoving] = useState(false)
+
+  useEffect(() => {
+    if (!menuPos) return
+    const close = () => setMenuPos(null)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [menuPos])
+
+  const openMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (menuPos) { setMenuPos(null); return }
+    const r = e.currentTarget.getBoundingClientRect()
+    const width = 196
+    const height = 196
+    let x = Math.min(r.right - width, window.innerWidth - width - 10)
+    x = Math.max(10, x)
+    let y = r.bottom + 6
+    if (y + height > window.innerHeight - 10) y = Math.max(10, r.top - height - 6)
+    setMenuPos({ x, y })
+  }
+
   return (
     <article className={`card ${removing ? 'removing' : ''}`} style={{ animationDelay: `${Math.min(index, 14) * 26}ms` }}>
       <button className="card-hit" onClick={() => onOpen(item)}>
@@ -277,7 +306,7 @@ export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleF
         </span>
       </button>
 
-      <div className={`card-tools ${menu ? 'pinned' : ''}`}>
+      <div className={`card-tools ${menuPos ? 'pinned' : ''}`}>
         <button
           className={`iconbtn star ${item.is_favorite ? 'on' : ''}`}
           onClick={() => onToggleFav(item)}
@@ -285,22 +314,25 @@ export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleF
         >
           <Icon name="star" size={14} />
         </button>
-        <button className="iconbtn" onClick={() => setMenu(m => !m)} aria-label="More">
+        <button className="iconbtn" onClick={openMenu} aria-label="More">
           <Icon name="more" size={15} />
         </button>
       </div>
 
-      {menu && (
+      {menuPos && createPortal(
         <>
-          <div className="menu-backdrop" onClick={() => setMenu(false)} />
-          <div className="menu card-menu">
-            <button onClick={() => { setMenu(false); onOpen(item) }}><Icon name="external" size={15} /> Open</button>
-            <button onClick={() => { setMenu(false); onCopy(item) }}><Icon name="copy" size={15} /> Copy link</button>
-            <button onClick={() => { setMenu(false); onEdit(item) }}><Icon name="edit" size={15} /> Edit</button>
+          <div className="menu-backdrop" onClick={() => setMenuPos(null)} />
+          <div
+            className="menu card-menu"
+            style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, right: 'auto', width: 196 }}
+          >
+            <button onClick={() => { setMenuPos(null); onOpen(item) }}><Icon name="external" size={15} /> Open</button>
+            <button onClick={() => { setMenuPos(null); onCopy(item) }}><Icon name="copy" size={15} /> Copy link</button>
+            <button onClick={() => { setMenuPos(null); onEdit(item) }}><Icon name="edit" size={15} /> Edit</button>
             <button
               className="danger"
               onClick={() => {
-                setMenu(false)
+                setMenuPos(null)
                 if (!confirm(`Delete ${item.title}?`)) return
                 setRemoving(true)
                 setTimeout(() => onDelete(item), 160)
@@ -309,7 +341,8 @@ export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleF
               <Icon name="trash" size={15} /> Delete
             </button>
           </div>
-        </>
+        </>,
+        document.body
       )}
 
       {item.tags.length > 0 && (
@@ -525,10 +558,11 @@ function guessIcon(u: string) {
   return 'globe'
 }
 
-export function AddWizard({ onClose, onCreated, initialUrl }: {
+export function AddWizard({ onClose, onCreated, initialUrl, onToast }: {
   onClose: () => void
   onCreated: (it: Item) => void
   initialUrl?: string
+  onToast?: (message: string) => void
 }) {
   const [step, setStep] = useState(0)
   const [url, setUrl] = useState(initialUrl || '')
@@ -645,7 +679,7 @@ export function AddWizard({ onClose, onCreated, initialUrl }: {
                 </div>
                 <div className="field">
                   <label>Tags <span className="opt">optional</span></label>
-                  <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" ariaLabel="Tags" onCreate={(v) => api.createTag(v)} />
+                  <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" ariaLabel="Tags" onCreate={async (v) => { const r = await api.createTag(v); if (r.created) onToast?.('Tag created') }} />
                 </div>
               </div>
               <div className="field">
@@ -673,11 +707,12 @@ export function AddWizard({ onClose, onCreated, initialUrl }: {
   )
 }
 
-export function EditSheet({ item, onClose, onSaved, onDeleted }: {
+export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
   item: Item
   onClose: () => void
   onSaved: (it: Item) => void
   onDeleted: (id: string) => void
+  onToast?: (message: string) => void
 }) {
   const [title, setTitle] = useState(item.title)
   const [desc, setDesc] = useState(item.description || '')
@@ -760,7 +795,7 @@ export function EditSheet({ item, onClose, onSaved, onDeleted }: {
             </div>
             <div className="field">
               <label>Tags</label>
-              <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" ariaLabel="Tags" onCreate={(v) => api.createTag(v)} />
+              <SuggestInput value={tagStr} onChange={setTagStr} kind="tag" multi placeholder="media, infra" ariaLabel="Tags" onCreate={async (v) => { const r = await api.createTag(v); if (r.created) onToast?.('Tag created') }} />
             </div>
           </div>
           <div className="field">

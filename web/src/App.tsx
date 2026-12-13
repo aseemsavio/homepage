@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, hostOf, type Item, type ItemLink, type RecentEntry, type User } from './api'
+import { api, hostOf, type Item, type ItemLink, type RecentGroups, type User } from './api'
 import { Icon } from './icons'
 import { Palette, AddWizard, EditSheet } from './components'
 import { Library } from './Library'
@@ -37,7 +37,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [items, setItems] = useState<Item[]>([])
-  const [recent, setRecent] = useState<RecentEntry[]>([])
+  const [recent, setRecent] = useState<RecentGroups>({ frequent: [], recent: [], count: 0 })
   const [err, setErr] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [addUrl, setAddUrl] = useState('')
@@ -61,9 +61,9 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [it, rec] = await Promise.all([api.items(), api.recent(6)])
+      const [it, rec] = await Promise.all([api.items(), api.recent()])
       setItems(it.items)
-      setRecent(rec.items)
+      setRecent(rec)
     } catch (e: any) { if (e.status !== 401) setErr(e.message) }
   }, [])
 
@@ -105,13 +105,9 @@ export default function App() {
   }, [user, go])
 
   const remember = (item: Item, link: ItemLink) => {
-    setRecent(prev => {
-      const rest = prev.filter(r => r.item.id !== item.id)
-      return [{ item, link_id: link.id }, ...rest].slice(0, 6)
-    })
     api.recordRecent(item.id, link.id)
-      .then(() => api.recent(6))
-      .then(r => setRecent(r.items))
+      .then(() => api.recent())
+      .then(r => setRecent(r))
       .catch(() => {})
   }
 
@@ -296,6 +292,7 @@ export default function App() {
       {addOpen && (
         <AddWizard
           initialUrl={addUrl}
+          onToast={flash}
           onClose={() => setAddOpen(false)}
           onCreated={(it) => {
             setItems(p => [it, ...p])
@@ -308,6 +305,7 @@ export default function App() {
       {editItem && (
         <EditSheet
           item={editItem}
+          onToast={flash}
           onClose={() => setEditItem(null)}
           onSaved={(it) => {
             setItems(p => p.map(x => x.id === it.id ? it : x))
@@ -329,7 +327,7 @@ export default function App() {
 
 function Home({ items, recent, inputRef, onOpen, onAdd, onPaletteChange }: {
   items: Item[]
-  recent: RecentEntry[]
+  recent: RecentGroups
   inputRef: React.Ref<HTMLInputElement>
   onOpen: (it: Item, link?: ItemLink) => void
   onAdd: (q: string) => void

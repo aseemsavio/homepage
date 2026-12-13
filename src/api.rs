@@ -419,11 +419,23 @@ pub async fn h_search(State(state): State<AppState>, Extension(auth): Extension<
         if let Some(d) = &item.description { best = best.max(fuzzy_score(&ql, d) * 0.9); }
         best = best.max(item.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max) * 0.95);
         if let Some(f) = &item.folder_name { best = best.max(fuzzy_score(&ql, f) * 0.8); }
+        if item.icon.eq_ignore_ascii_case(&ql) { best = best.max(1.0); }
+        if item.type_.eq_ignore_ascii_case(&ql) { best = best.max(1.0); }
         for l in &item.links {
             best = best.max(fuzzy_score(&ql, &l.url));
             if let Some(lb) = &l.label { best = best.max(fuzzy_score(&ql, lb)); }
+            if let Some(li) = &l.icon { if li.eq_ignore_ascii_case(&ql) { best = best.max(1.0); } }
             best = best.max(l.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max));
         }
+        // Cross field match: every query token can land in a different field
+        let mut hay = format!("{} {} {}", item.title, item.description.as_deref().unwrap_or(""), item.folder_name.as_deref().unwrap_or(""));
+        for t in &item.tags { hay.push(' '); hay.push_str(t); }
+        for l in &item.links {
+            hay.push(' '); hay.push_str(&l.url);
+            if let Some(lb) = &l.label { hay.push(' '); hay.push_str(lb); }
+            for t in &l.tags { hay.push(' '); hay.push_str(t); }
+        }
+        best = best.max(fuzzy_score(&ql, &hay));
         if best >= 0.55 { scored.push((best, item)); }
     }
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -494,11 +506,14 @@ pub async fn h_users(State(state): State<AppState>, Extension(auth): Extension<A
 pub async fn h_create_tag(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Json(input): Json<UpsertTagInput>) -> impl IntoResponse {
     let name = input.name.trim().to_string();
     if name.is_empty() { return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"name required"}))).into_response(); }
-    let _ = ensure_tag(&state.pool, auth.effective_user_id, &name).await;
+    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM tags WHERE owner_id=$1 AND name=$2")
+        .bind(auth.effective_user_id).bind(&name).fetch_optional(&state.pool).await.ok().flatten();
+    let created = existing.is_none();
+    if created { let _ = ensure_tag(&state.pool, auth.effective_user_id, &name).await; }
     #[derive(sqlx::FromRow, serde::Serialize)]
     struct Row { id: Uuid, name: String, color: Option<String> }
     let rows = sqlx::query_as::<_, Row>("SELECT id,name,color FROM tags WHERE owner_id=$1 ORDER BY name").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
-    (StatusCode::OK, Json(serde_json::json!({"tags": rows}))).into_response()
+    (StatusCode::OK, Json(serde_json::json!({"tags": rows, "created": created}))).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -510,32 +525,48 @@ pub async fn h_record_recent(State(state): State<AppState>, Extension(auth): Ext
     ).bind(input.link_id).bind(input.item_id).bind(auth.effective_user_id).fetch_optional(&state.pool).await.ok().flatten();
     if link.is_none() { return (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"link not found"}))).into_response(); }
     let _ = sqlx::query(
-        r#"INSERT INTO recent_links (user_id, item_id, link_id, accessed_at) VALUES ($1,$2,$3,now())
-           ON CONFLICT (user_id, link_id) DO UPDATE SET accessed_at=now(), item_id=excluded.item_id"#
+        r#"INSERT INTO recent_links (user_id, item_id, link_id, accessed_at, access_count) VALUES ($1,$2,$3,now(),1)
+           ON CONFLICT (user_id, link_id) DO UPDATE SET accessed_at=now(), item_id=excluded.item_id, access_count=recent_links.access_count+1"#
     ).bind(auth.effective_user_id).bind(input.item_id).bind(input.link_id).execute(&state.pool).await;
     (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
 }
 
-#[derive(Debug, Deserialize)]
-pub struct RecentQuery { pub limit: Option<i64> }
-
-pub async fn h_recent(State(state): State<AppState>, Extension(auth): Extension<AuthUser>, Query(q): Query<RecentQuery>) -> impl IntoResponse {
-    let limit = q.limit.unwrap_or(6).clamp(1, 20) as usize;
+pub async fn h_recent(State(state): State<AppState>, Extension(auth): Extension<AuthUser>) -> impl IntoResponse {
     #[derive(sqlx::FromRow)]
-    struct Row { item_id: Uuid, link_id: Uuid }
-    let rows = sqlx::query_as::<_, Row>(
-        r#"SELECT r.item_id, r.link_id FROM recent_links r
+    struct Row { item_id: Uuid, link_id: Uuid, access_count: i32 }
+    let frequent_rows = sqlx::query_as::<_, Row>(
+        r#"SELECT r.item_id, r.link_id, r.access_count FROM recent_links r
            JOIN items i ON i.id=r.item_id
-           WHERE r.user_id=$1 ORDER BY r.accessed_at DESC LIMIT 80"#
+           WHERE r.user_id=$1 ORDER BY r.access_count DESC, r.accessed_at DESC LIMIT 60"#
     ).bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for r in rows {
-        if !seen.insert(r.item_id) { continue; }
+    let recent_rows = sqlx::query_as::<_, Row>(
+        r#"SELECT r.item_id, r.link_id, r.access_count FROM recent_links r
+           JOIN items i ON i.id=r.item_id
+           WHERE r.user_id=$1 ORDER BY r.accessed_at DESC LIMIT 60"#
+    ).bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+
+    let mut frequent_items = std::collections::HashSet::new();
+    let mut frequent = Vec::new();
+    for r in frequent_rows {
+        if !frequent_items.insert(r.item_id) { continue; }
         if let Some(item) = fetch_item(&state.pool, auth.effective_user_id, r.item_id).await {
-            out.push(serde_json::json!({"item": item, "link_id": r.link_id}));
+            frequent.push(serde_json::json!({"item": item, "link_id": r.link_id, "access_count": r.access_count}));
         }
-        if out.len() >= limit { break; }
+        if frequent.len() >= 3 { break; }
     }
-    Json(serde_json::json!({"items": out, "count": out.len()}))
+
+    let mut recent_items = std::collections::HashSet::new();
+    let mut recent = Vec::new();
+    for r in recent_rows {
+        if frequent_items.contains(&r.item_id) { continue; }
+        if !recent_items.insert(r.item_id) { continue; }
+        if let Some(item) = fetch_item(&state.pool, auth.effective_user_id, r.item_id).await {
+            recent.push(serde_json::json!({"item": item, "link_id": r.link_id, "access_count": r.access_count}));
+        }
+        if recent.len() >= 2 { break; }
+    }
+
+    let count = frequent.len() + recent.len();
+    Json(serde_json::json!({"frequent": frequent, "recent": recent, "count": count}))
 }
+

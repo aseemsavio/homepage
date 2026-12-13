@@ -76,7 +76,23 @@ async fn call_tool(state: &AppState, auth: crate::auth::AuthUser, name: &str, ar
                 let mut best = fuzzy_score(&ql, &item.title);
                 if let Some(d) = &item.description { best = best.max(fuzzy_score(&ql, d) * 0.9); }
                 best = best.max(item.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max));
-                for l in &item.links { best = best.max(fuzzy_score(&ql, &l.url)); if let Some(lb) = &l.label { best = best.max(fuzzy_score(&ql, lb)); } }
+                if let Some(f) = &item.folder_name { best = best.max(fuzzy_score(&ql, f) * 0.8); }
+                if item.icon.eq_ignore_ascii_case(&ql) { best = best.max(1.0); }
+                if item.type_.eq_ignore_ascii_case(&ql) { best = best.max(1.0); }
+                for l in &item.links {
+                    best = best.max(fuzzy_score(&ql, &l.url));
+                    if let Some(lb) = &l.label { best = best.max(fuzzy_score(&ql, lb)); }
+                    if let Some(li) = &l.icon { if li.eq_ignore_ascii_case(&ql) { best = best.max(1.0); } }
+                    best = best.max(l.tags.iter().map(|t| fuzzy_score(&ql, t)).fold(0.0f64, f64::max));
+                }
+                let mut hay = format!("{} {} {}", item.title, item.description.as_deref().unwrap_or(""), item.folder_name.as_deref().unwrap_or(""));
+                for t in &item.tags { hay.push(' '); hay.push_str(t); }
+                for l in &item.links {
+                    hay.push(' '); hay.push_str(&l.url);
+                    if let Some(lb) = &l.label { hay.push(' '); hay.push_str(lb); }
+                    for t in &l.tags { hay.push(' '); hay.push_str(t); }
+                }
+                best = best.max(fuzzy_score(&ql, &hay));
                 if ql.is_empty() || best >= 0.55 { scored.push((best, item)); }
             }
             scored.sort_by(|a,b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));

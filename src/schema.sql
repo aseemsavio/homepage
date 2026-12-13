@@ -126,6 +126,8 @@ CREATE TABLE IF NOT EXISTS recent_links (
   item_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   link_id UUID NOT NULL REFERENCES item_links(id) ON DELETE CASCADE,
   accessed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  access_count INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (user_id, link_id)
 );
+ALTER TABLE recent_links ADD COLUMN IF NOT EXISTS access_count INTEGER NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS idx_recent_user_time ON recent_links(user_id, accessed_at DESC);
