@@ -214,8 +214,8 @@ jobs:
           generate_release_notes: true
           body: |
             ```bash
-            docker pull $IMAGE:${{ steps.v.outputs.version }}
-            docker pull $IMAGE:latest
+            docker pull ghcr.io/${{ github.repository }}:${{ steps.v.outputs.version }}
+            docker pull ghcr.io/${{ github.repository }}:latest
             ```
 
             `linux/amd64` + `linux/arm64`, built natively, smoke-tested, Trivy-scanned, <= 10 MiB per architecture.
