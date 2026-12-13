@@ -34,6 +34,7 @@ RUN set -eu; \
       arm64) TRIPLE=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
     esac; \
+    find src -name '*.rs' -exec touch {} +; \
     cargo fmt --check; \
     CARGO_TARGET_DIR=/app/target cargo test --release --locked --target "$TRIPLE"; \
     CARGO_TARGET_DIR=/app/target cargo build --release --locked --target "$TRIPLE"; \
