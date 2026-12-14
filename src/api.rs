@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderValue, StatusCode},
+    http::{header, HeaderValue, StatusCode},
     response::IntoResponse,
     Extension, Json,
 };
@@ -251,6 +251,81 @@ pub fn fuzzy_score(query: &str, text: &str) -> f64 {
     0.5 * best + 0.5 * mean
 }
 
+/// First `max` chars without splitting a UTF-8 code point.
+fn clip(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}
+
+/// Score one item against a lowercased query. Shared by the HTTP and MCP
+/// search paths so their ranking stays identical.
+pub fn score_item(ql: &str, item: &Item) -> f64 {
+    let mut best = fuzzy_score(ql, &item.title);
+    if let Some(d) = &item.description {
+        // Long descriptions are rare and Levenshtein over kilobytes is waste.
+        best = best.max(fuzzy_score(ql, clip(d, 512)) * 0.9);
+    }
+    best = best.max(
+        item.tags
+            .iter()
+            .map(|t| fuzzy_score(ql, t))
+            .fold(0.0f64, f64::max)
+            * 0.95,
+    );
+    if let Some(f) = &item.folder_name {
+        best = best.max(fuzzy_score(ql, f) * 0.8);
+    }
+    if item.icon.eq_ignore_ascii_case(ql) {
+        best = best.max(1.0);
+    }
+    if item.type_.eq_ignore_ascii_case(ql) {
+        best = best.max(1.0);
+    }
+    for l in &item.links {
+        best = best.max(fuzzy_score(ql, clip(&l.url, 512)));
+        if let Some(lb) = &l.label {
+            best = best.max(fuzzy_score(ql, clip(lb, 256)));
+        }
+        if let Some(li) = &l.icon {
+            if li.eq_ignore_ascii_case(ql) {
+                best = best.max(1.0);
+            }
+        }
+        best = best.max(
+            l.tags
+                .iter()
+                .map(|t| fuzzy_score(ql, t))
+                .fold(0.0f64, f64::max),
+        );
+    }
+    // Cross field match: every query token can land in a different field.
+    let mut hay = format!(
+        "{} {} {}",
+        item.title,
+        item.description.as_deref().unwrap_or(""),
+        item.folder_name.as_deref().unwrap_or("")
+    );
+    for t in &item.tags {
+        hay.push(' ');
+        hay.push_str(t);
+    }
+    for l in &item.links {
+        hay.push(' ');
+        hay.push_str(&l.url);
+        if let Some(lb) = &l.label {
+            hay.push(' ');
+            hay.push_str(lb);
+        }
+        for t in &l.tags {
+            hay.push(' ');
+            hay.push_str(t);
+        }
+    }
+    best.max(fuzzy_score(ql, clip(&hay, 1024)))
+}
+
 pub async fn ensure_tag(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uuid> {
     let name = name.trim();
     if name.is_empty() {
@@ -356,55 +431,25 @@ pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item>
     })
 }
 
-pub async fn list_items(
-    pool: &PgPool,
-    owner_id: Uuid,
-    folder_filter: Option<Uuid>,
-    type_filter: Option<String>,
-    tag_filter: Option<String>,
-    fav_only: bool,
-) -> Vec<Item> {
-    // Constant query count: items, then links and tags for those ids, grouped in
-    // Rust. The tag filter runs in SQL so it never loads rows it would discard.
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        id: Uuid,
-        folder_id: Option<Uuid>,
-        folder_name: Option<String>,
-        title: String,
-        description: Option<String>,
-        icon: String,
-        color: String,
-        type_: String,
-        is_favorite: bool,
-        created_at: time::OffsetDateTime,
-        updated_at: time::OffsetDateTime,
-    }
-    let rows = sqlx::query_as::<_, Row>(
-        r#"
-        SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
-               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
-        FROM items i LEFT JOIN folders f ON f.id=i.folder_id
-        WHERE i.owner_id=$1
-          AND ($2::uuid IS NULL OR i.folder_id=$2)
-          AND ($3::text IS NULL OR i.type=$3)
-          AND ($4::bool=false OR i.is_favorite=true)
-          AND ($5::text IS NULL
-               OR EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id
-                          WHERE it.item_id=i.id AND lower(t.name)=lower($5))
-               OR EXISTS (SELECT 1 FROM item_links l, unnest(l.tags) AS lt(tag)
-                          WHERE l.item_id=i.id AND lower(lt.tag)=lower($5)))
-        ORDER BY i.is_favorite DESC, i.updated_at DESC
-    "#,
-    )
-    .bind(owner_id)
-    .bind(folder_filter)
-    .bind(type_filter.as_deref())
-    .bind(fav_only)
-    .bind(tag_filter.as_deref())
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+#[derive(sqlx::FromRow)]
+struct ItemRow {
+    id: Uuid,
+    folder_id: Option<Uuid>,
+    folder_name: Option<String>,
+    title: String,
+    description: Option<String>,
+    icon: String,
+    color: String,
+    type_: String,
+    is_favorite: bool,
+    created_at: time::OffsetDateTime,
+    updated_at: time::OffsetDateTime,
+}
+
+/// Load links and tags for an already-selected set of item rows, then assemble
+/// the API representation. Kept separate so search can hydrate a bounded
+/// candidate set instead of the whole library.
+async fn hydrate_items(pool: &PgPool, rows: Vec<ItemRow>) -> Vec<Item> {
     if rows.is_empty() {
         return Vec::new();
     }
@@ -473,6 +518,64 @@ pub async fn list_items(
             updated_at: r.updated_at,
         })
         .collect()
+}
+
+async fn load_items_by_ids(pool: &PgPool, owner_id: Uuid, ids: &[Uuid]) -> Vec<Item> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let rows = sqlx::query_as::<_, ItemRow>(
+        r#"
+        SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
+               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
+        FROM items i LEFT JOIN folders f ON f.id=i.folder_id
+        WHERE i.owner_id=$1 AND i.id = ANY($2)
+    "#,
+    )
+    .bind(owner_id)
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    hydrate_items(pool, rows).await
+}
+
+pub async fn list_items(
+    pool: &PgPool,
+    owner_id: Uuid,
+    folder_filter: Option<Uuid>,
+    type_filter: Option<String>,
+    tag_filter: Option<String>,
+    fav_only: bool,
+) -> Vec<Item> {
+    // Constant query count: items, then links and tags for those ids, grouped in
+    // Rust. The tag filter runs in SQL so it never loads rows it would discard.
+    let rows = sqlx::query_as::<_, ItemRow>(
+        r#"
+        SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
+               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
+        FROM items i LEFT JOIN folders f ON f.id=i.folder_id
+        WHERE i.owner_id=$1
+          AND ($2::uuid IS NULL OR i.folder_id=$2)
+          AND ($3::text IS NULL OR i.type=$3)
+          AND ($4::bool=false OR i.is_favorite=true)
+          AND ($5::text IS NULL
+               OR EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id
+                          WHERE it.item_id=i.id AND lower(t.name)=lower($5))
+               OR EXISTS (SELECT 1 FROM item_links l, unnest(l.tags) AS lt(tag)
+                          WHERE l.item_id=i.id AND lower(lt.tag)=lower($5)))
+        ORDER BY i.is_favorite DESC, i.updated_at DESC
+    "#,
+    )
+    .bind(owner_id)
+    .bind(folder_filter)
+    .bind(type_filter.as_deref())
+    .bind(fav_only)
+    .bind(tag_filter.as_deref())
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    hydrate_items(pool, rows).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1043,6 +1146,8 @@ pub async fn h_list_tags(
 #[derive(Debug, Deserialize)]
 pub struct SearchQuery {
     pub q: String,
+    pub page: Option<u32>,
+    pub page_size: Option<u32>,
 }
 #[derive(Debug, Deserialize)]
 pub struct AutocompleteQuery {
@@ -1050,93 +1155,190 @@ pub struct AutocompleteQuery {
     pub q: Option<String>,
 }
 
+/// Largest ranked window the paginated API can walk. Ten pages of 50.
+pub const SEARCH_MAX_CANDIDATES: usize = 500;
+/// Default and maximum page size.
+pub const SEARCH_PAGE_SIZE: usize = 50;
+/// Maximum number of results returned by the MCP tool.
+pub const SEARCH_LIMIT: usize = 50;
+
+/// Bounded search: filter in SQL, cap the candidate set, hydrate only those
+/// ids, then re-rank with the same fuzzy scorer as before. The old path loaded
+/// the whole library on every request, which is what saturated the pool.
+/// Returns the ranked hits and whether the candidate window was truncated.
+pub async fn search_candidates(
+    pool: &PgPool,
+    owner_id: Uuid,
+    query: &str,
+    max: i64,
+) -> (Vec<(f64, Item)>, bool) {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || max <= 0 {
+        return (Vec::new(), false);
+    }
+    let mut tokens = tokenize(&q);
+    tokens.truncate(6);
+    if tokens.is_empty() {
+        tokens.push(q.clone());
+    }
+    let patterns: Vec<String> = tokens.iter().map(|t| like_contains(t)).collect();
+    // Three set-based branches instead of one correlated predicate: each table
+    // is scanned once, so the cost does not multiply by the library size.
+    // Fuzzy comparison is capped at the first 200 chars of long fields: ILIKE
+    // still covers the whole value, and this keeps trigram work bounded.
+    let ids = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        WITH matches AS (
+            SELECT i.id
+            FROM items i
+            LEFT JOIN folders f ON f.id = i.folder_id
+            WHERE i.owner_id = $1
+              AND (
+                i.title ILIKE ANY($2)
+                OR coalesce(i.description, '') ILIKE ANY($2)
+                OR coalesce(f.name, '') ILIKE ANY($2)
+                OR EXISTS (
+                  SELECT 1 FROM unnest($5::text[]) AS tok
+                  WHERE similarity(i.title, tok) >= 0.3
+                     OR word_similarity(tok, left(coalesce(i.description, ''), 200)) >= 0.5
+                     OR similarity(coalesce(f.name, ''), tok) >= 0.3
+                )
+              )
+            UNION
+            SELECT it.item_id
+            FROM item_tags it
+            JOIN tags t ON t.id = it.tag_id
+            JOIN items i ON i.id = it.item_id
+            WHERE i.owner_id = $1
+              AND (
+                t.name ILIKE ANY($2)
+                OR EXISTS (
+                  SELECT 1 FROM unnest($5::text[]) AS tok
+                  WHERE similarity(t.name, tok) >= 0.3
+                )
+              )
+            UNION
+            SELECT l.item_id
+            FROM item_links l
+            JOIN items i ON i.id = l.item_id
+            WHERE i.owner_id = $1
+              AND (
+                l.url ILIKE ANY($2)
+                OR coalesce(l.label, '') ILIKE ANY($2)
+                OR l.tags_text ILIKE ANY($2)
+                OR EXISTS (
+                  SELECT 1 FROM unnest($5::text[]) AS tok
+                  WHERE word_similarity(tok, left(l.url, 200)) >= 0.5
+                     OR word_similarity(tok, left(l.tags_text, 200)) >= 0.5
+                     OR word_similarity(tok, left(coalesce(l.label, ''), 100)) >= 0.5
+                )
+              )
+        )
+        SELECT i.id
+        FROM items i
+        JOIN matches m ON m.id = i.id
+        LEFT JOIN folders f ON f.id = i.folder_id
+        WHERE i.owner_id = $1
+        ORDER BY GREATEST(
+          similarity(i.title, $3),
+          similarity(left(coalesce(i.description, ''), 200), $3),
+          similarity(coalesce(f.name, ''), $3)
+        ) DESC, i.is_favorite DESC, i.updated_at DESC
+        LIMIT $4
+    "#,
+    )
+    .bind(owner_id)
+    .bind(patterns.as_slice())
+    .bind(&q)
+    .bind(max)
+    .bind(tokens.as_slice())
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let capped = ids.len() as i64 >= max;
+    let items = load_items_by_ids(pool, owner_id, &ids).await;
+    let mut scored: Vec<(f64, Item)> = items
+        .into_iter()
+        .map(|item| (score_item(&q, &item), item))
+        .filter(|(s, _)| *s >= 0.55)
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    (scored, capped)
+}
+
+/// Bounds for one page of ranked results. Pure so the page contract is
+/// testable without a database.
+pub fn page_bounds(total: usize, page: usize, page_size: usize) -> (usize, usize) {
+    let start = page.saturating_sub(1).saturating_mul(page_size).min(total);
+    let end = start.saturating_add(page_size).min(total);
+    (start, end)
+}
+
+/// One page of ranked hits, the number of ranked hits available, and whether
+/// the candidate window itself was truncated.
+pub async fn search_page(
+    pool: &PgPool,
+    owner_id: Uuid,
+    query: &str,
+    page: usize,
+    page_size: usize,
+) -> (Vec<(f64, Item)>, usize, bool) {
+    let (ranked, capped) =
+        search_candidates(pool, owner_id, query, SEARCH_MAX_CANDIDATES as i64).await;
+    let total = ranked.len();
+    let (start, end) = page_bounds(total, page, page_size);
+    (ranked[start..end].to_vec(), total, capped)
+}
+
 pub async fn h_search(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Query(q): Query<SearchQuery>,
 ) -> impl IntoResponse {
-    let items = list_items(&state.pool, auth.effective_user_id, None, None, None, false).await;
     let qv = q.q.trim().to_string();
     if qv.is_empty() {
-        return Json(serde_json::json!({"items": [], "count": 0}));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "q is required"})),
+        )
+            .into_response();
+    }
+    let page = q.page.unwrap_or(1) as usize;
+    let page_size =
+        (q.page_size.unwrap_or(SEARCH_PAGE_SIZE as u32) as usize).clamp(1, SEARCH_PAGE_SIZE);
+    if page == 0 || (page - 1).saturating_mul(page_size) >= SEARCH_MAX_CANDIDATES {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "page out of range",
+                "max_page": SEARCH_MAX_CANDIDATES / page_size,
+            })),
+        )
+            .into_response();
     }
     state.metrics.inc1("searches_total");
-    let ql = qv.to_lowercase();
-    let mut scored: Vec<(f64, Item)> = Vec::new();
-    for item in items {
-        let mut best = 0.0f64;
-        best = best.max(fuzzy_score(&ql, &item.title));
-        if let Some(d) = &item.description {
-            best = best.max(fuzzy_score(&ql, d) * 0.9);
-        }
-        best = best.max(
-            item.tags
-                .iter()
-                .map(|t| fuzzy_score(&ql, t))
-                .fold(0.0f64, f64::max)
-                * 0.95,
-        );
-        if let Some(f) = &item.folder_name {
-            best = best.max(fuzzy_score(&ql, f) * 0.8);
-        }
-        if item.icon.eq_ignore_ascii_case(&ql) {
-            best = best.max(1.0);
-        }
-        if item.type_.eq_ignore_ascii_case(&ql) {
-            best = best.max(1.0);
-        }
-        for l in &item.links {
-            best = best.max(fuzzy_score(&ql, &l.url));
-            if let Some(lb) = &l.label {
-                best = best.max(fuzzy_score(&ql, lb));
-            }
-            if let Some(li) = &l.icon {
-                if li.eq_ignore_ascii_case(&ql) {
-                    best = best.max(1.0);
-                }
-            }
-            best = best.max(
-                l.tags
-                    .iter()
-                    .map(|t| fuzzy_score(&ql, t))
-                    .fold(0.0f64, f64::max),
-            );
-        }
-        // Cross field match: every query token can land in a different field
-        let mut hay = format!(
-            "{} {} {}",
-            item.title,
-            item.description.as_deref().unwrap_or(""),
-            item.folder_name.as_deref().unwrap_or("")
-        );
-        for t in &item.tags {
-            hay.push(' ');
-            hay.push_str(t);
-        }
-        for l in &item.links {
-            hay.push(' ');
-            hay.push_str(&l.url);
-            if let Some(lb) = &l.label {
-                hay.push(' ');
-                hay.push_str(lb);
-            }
-            for t in &l.tags {
-                hay.push(' ');
-                hay.push_str(t);
-            }
-        }
-        best = best.max(fuzzy_score(&ql, &hay));
-        if best >= 0.55 {
-            scored.push((best, item));
-        }
-    }
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    scored.truncate(50);
+    let (scored, total, capped) =
+        search_page(&state.pool, auth.effective_user_id, &qv, page, page_size).await;
     let results: Vec<serde_json::Value> = scored
         .into_iter()
         .map(|(s, item)| serde_json::json!({"score": s, "item": item}))
         .collect();
-    Json(serde_json::json!({"items": results, "count": results.len(), "query": qv}))
+    let count = results.len();
+    let has_more = page.saturating_mul(page_size) < total;
+    (
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(serde_json::json!({
+            "query": qv,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "total_capped": capped,
+            "count": count,
+            "has_more": has_more,
+            "items": results,
+        })),
+    )
+        .into_response()
 }
 
 /// Literal substring pattern for ILIKE. User input is never treated as a
@@ -1566,5 +1768,26 @@ mod tests {
     fn icon_guess() {
         assert_eq!(guess_icon("https://plex.example.com", ""), "play");
         assert_eq!(guess_icon("https://example.com", "YouTube"), "youtube");
+    }
+    #[test]
+    fn page_bounds_walks_ranked_results() {
+        assert_eq!(page_bounds(120, 1, 50), (0, 50));
+        assert_eq!(page_bounds(120, 2, 50), (50, 100));
+        assert_eq!(page_bounds(120, 3, 50), (100, 120));
+        assert_eq!(page_bounds(120, 4, 50), (120, 120));
+        assert_eq!(page_bounds(0, 1, 50), (0, 0));
+        assert_eq!(page_bounds(120, 0, 50), (0, 50));
+    }
+    #[test]
+    fn clip_respects_utf8() {
+        assert_eq!(clip("héllo", 2), "hé");
+        assert_eq!(clip("abc", 10), "abc");
+    }
+    #[test]
+    fn like_pattern_escapes_wildcards() {
+        // User input must never become a SQL wildcard, and the trigram index
+        // expects the escaped form.
+        assert_eq!(like_contains("50%_off"), "%50\\%\\_off%");
+        assert_eq!(like_contains("a\\b"), "%a\\\\b%");
     }
 }

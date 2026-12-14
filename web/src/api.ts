@@ -5,6 +5,17 @@ export type Tag = { id: string; name: string; color: string | null }
 export type User = { id: string; sub: string; effective_id: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; impersonating: string | null; via: string }
 export type RecentEntry = { item: Item; link_id: string; access_count?: number }
 export type RecentGroups = { frequent: RecentEntry[]; recent: RecentEntry[]; count: number }
+export type SearchHit = { score: number; item: Item }
+export type SearchResponse = {
+  query: string
+  page: number
+  page_size: number
+  total: number
+  total_capped: boolean
+  count: number
+  has_more: boolean
+  items: SearchHit[]
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const imp = localStorage.getItem('imp_email') || ''
@@ -31,7 +42,7 @@ export const api = {
   deleteFolder: (id: string) => req<{ok: boolean}>(`/api/folders/${id}`, { method: 'DELETE' }),
   tags: () => req<{tags: Tag[]}>('/api/tags'),
   createTag: (name: string) => req<{tags: Tag[]; created: boolean}>('/api/tags', { method: 'POST', body: JSON.stringify({ name }) }),
-  search: (q: string) => req<{items: {score:number; item: Item}[]; count:number; query:string}>(`/api/search?q=${encodeURIComponent(q)}`),
+  search: (q: string, page = 1, signal?: AbortSignal) => req<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&page=${page}`, signal ? { signal } : undefined),
   suggest: (kind: string, q: string, signal?: AbortSignal) => req<{suggestions: string[]}>(`/api/autocomplete?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`, signal ? { signal } : undefined),
   recent: () => req<RecentGroups>('/api/recent'),
   recordRecent: (item_id: string, link_id: string) => req<{ok: boolean}>('/api/recent', { method: 'POST', body: JSON.stringify({ item_id, link_id }) }),

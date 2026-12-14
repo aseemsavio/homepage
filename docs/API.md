@@ -21,7 +21,7 @@ GET    /api/folders  POST /api/folders  DELETE /api/folders/{id}   # Home folder
 GET    /api/tags     POST /api/tags      # response includes created: true|false
 GET    /api/recent                       # UI only: 3 most used + 2 last used items (all their links)
 POST   /api/recent                       {item_id, link_id}
-GET    /api/search?q=                    # typo-tolerant, all fields
+GET    /api/search?q=&page=1&page_size=50 # typo-tolerant, all fields, paginated
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
 POST   /api/items/{id}/links/{link_id}/preview   # fetch + cache the OpenGraph thumbnail (hover on a card, desktop)
 GET    /api/items/{id}/links/{link_id}/preview   # cached thumbnail bytes, served by linq (404 when none)
@@ -32,6 +32,15 @@ GET    /api/healthz
 URLs are normalized on every write (IP/localhost/IPv6 to `http://`, else
 `https://`, schemes preserved). Errors are JSON `{error, error_description}`;
 500s are generic (`internal server error`) with details only in server logs.
+
+### Search pagination
+
+`GET /api/search` accepts `q`, `page` (default 1), and `page_size` (default
+and maximum 50). It returns `{query, page, page_size, total, total_capped,
+count, has_more, items}`. The ranked window is capped at 500 hits, so a capped
+response reports `total_capped: true` and the UI shows `500+`. Blank `q`,
+`page < 1`, or a page past the window return `400`. Responses carry
+`Cache-Control: private, no-store`.
 
 Impersonation: admins send `X-Impersonate-Email` (or `-Sub`, `-User-Id`);
 the `/admin` Users page does this from the UI with a banner and Exit.

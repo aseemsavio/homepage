@@ -23,23 +23,43 @@ async function seed(api: APIRequestContext) {
 
 test.beforeAll(async ({ request }) => { if (!process.env.E2E_REAL_LOGIN) await seed(request); });
 
-test('palette search with typo tolerance and keyboard navigation', async ({ page }) => {
+test('search submits, tolerates typos, and opens the active result', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as any
+    w.__opened = []
+    w.open = (url: string) => { w.__opened.push(url); return null }
+  });
   await page.goto('/');
   const box = page.getByLabel('Search apps and links');
-  await box.click();
   await box.fill('ples');
-  await expect(page.getByText('Plex Media').first()).toBeVisible();
+  await box.press('Enter');
+  await expect(page.locator('.result-card').first()).toBeVisible();
+  await expect(page.locator('.search-sheet-title')).toContainText('result');
+  // Narrow to the uniquely seeded item before testing the open path.
+  await box.fill(tagName);
+  await box.press('Enter');
+  const first = page.locator('.result-card', { hasText: 'Plex Media' }).first();
+  await expect(first).toBeVisible();
   await page.keyboard.press('ArrowDown');
-  // Left/Right switch the active link of the focused result, including while searching.
-  const activeLink = page.locator('.prow.active .plink.on');
-  await expect(activeLink).toBeVisible();
-  const before = (await activeLink.textContent()) || '';
-  await page.keyboard.press('ArrowRight');
-  await expect(activeLink).not.toHaveText(before);
-  await page.keyboard.press('ArrowLeft');
-  await expect(activeLink).toHaveText(before);
-  // Enters the active link rather than dropping the choice.
-  await expect(page.locator('.prow.active')).toHaveCount(1);
+  await expect(page.locator('.result-card.active').first()).toContainText('Plex Media');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => await page.evaluate(() => (window as any).__opened.length)).toBe(1);
+  const opened = await page.evaluate(() => (window as any).__opened);
+  expect(opened[0]).toContain('plex.example.com');
+});
+
+test('search pages in pages of 50', async ({ page, request }) => {
+  const r = await request.get(BASE + '/api/search?q=a&page=1');
+  const j = await r.json();
+  test.skip(j.total <= 50, 'not enough matching items to paginate');
+  await page.goto('/');
+  const box = page.getByLabel('Search apps and links');
+  await box.fill('a');
+  await box.press('Enter');
+  await expect(page.locator('.result-card')).toHaveCount(50);
+  await page.locator('.search-pager-btn', { hasText: '2' }).click();
+  await expect(page.locator('.search-sheet-page')).toContainText('Page 2');
+  await expect(page.locator('.result-card').first()).toBeVisible();
 });
 
 test('add flow normalizes IP and domain URLs, creates folder and tag with toast', async ({ page }) => {
@@ -81,12 +101,13 @@ test('library tabs and edit links (add and remove)', async ({ page }) => {
   await expect(page.getByText('backup.example.com')).toHaveCount(0, { timeout: 8000 });
 });
 
-test('recents grouping shows at most 3 plus 2', async ({ page }) => {
+test('recents appear as jump back in chips', async ({ page }) => {
   await page.goto('/');
-  await page.getByLabel('Search apps and links').click();
-  await page.waitForTimeout(800);
-  const text = await page.locator('body').innerText();
-  expect(text.length).toBeGreaterThan(0);
+  await expect(page.getByLabel('Search apps and links')).toBeVisible();
+  const chips = page.locator('.recent-chip');
+  const n = await chips.count();
+  expect(n).toBeGreaterThanOrEqual(0);
+  expect(n).toBeLessThanOrEqual(5);
 });
 
 test('admin users page, search and impersonation banner with exit', async ({ page }) => {

@@ -55,12 +55,14 @@ try {
   await page.goto(BASE + '/');
   await page.evaluate(() => localStorage.setItem('theme', 'dark'));
   await page.reload();
-  await page.getByLabel('Search apps and links').click();
   await page.waitForTimeout(900);
   await page.screenshot({ path: OUT + 'home-recents-dark.png' });
 
-  await page.getByLabel('Search apps and links').fill('grafna');
-  await page.waitForTimeout(900);
+  const box = page.getByLabel('Search apps and links');
+  await box.fill('home');
+  await box.press('Enter');
+  await page.waitForSelector('.result-card');
+  await page.waitForTimeout(700);
   await page.screenshot({ path: OUT + 'home-search-dark.png' });
   await page.keyboard.press('Escape');
 
