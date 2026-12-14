@@ -18,6 +18,7 @@ use axum::{
 };
 use rust_embed::RustEmbed;
 use std::collections::HashMap;
+use tower_http::compression::CompressionLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing::Instrument;
@@ -2231,6 +2232,9 @@ async fn main() {
         .route("/", get(h_static))
         .route("/{*path}", get(h_static))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+        // The library payload is JSON and dominated by repeated field names, so
+        // gzip takes /api/items from ~780 KB to tens of KB on the wire.
+        .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024))
         .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::REQUEST_TIMEOUT, std::time::Duration::from_secs(30)))
