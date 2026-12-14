@@ -10,7 +10,7 @@ RUN npm run build
 
 FROM rust:1-alpine AS build
 ARG TARGETARCH
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev git
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 # Dependency layer: compile third-party crates once against a dummy binary so
@@ -28,12 +28,21 @@ COPY migrations ./migrations
 COPY src ./src
 COPY --from=web /web/dist ./web/dist
 RUN rustup component add rustfmt
-# Release version baked into the binary. Static targets come from a release
-# tag, so the UI and /metrics report the image version, not the crate version.
-# Left empty, the binary falls back to CARGO_PKG_VERSION.
+# Version baked into the binary so the UI, /metrics and MCP report the release
+# instead of the stale crate version. Precedence:
+#   1. VERSION build arg (the release pipeline computes the next tag itself)
+#   2. git describe of the checkout (a build of tag v0.0.4 says 0.0.4)
+#   3. CARGO_PKG_VERSION, for a tarball build with no repo metadata
 ARG VERSION=""
 ENV LINQ_VERSION=${VERSION}
-RUN set -eu; \
+RUN --mount=type=bind,source=.,target=/ctx,ro \
+    set -eu; \
+    if [ -z "${LINQ_VERSION}" ] && [ -d /ctx/.git ]; then \
+      v="$(git -C /ctx -c safe.directory=/ctx describe --tags --always 2>/dev/null || true)"; \
+      if [ -n "$v" ]; then v="${v#v}"; fi; \
+      echo "linq version from git: ${v:-none}"; \
+      if [ -n "$v" ]; then LINQ_VERSION="$v"; export LINQ_VERSION; fi; \
+    fi; \
     case "$TARGETARCH" in \
       amd64) TRIPLE=x86_64-unknown-linux-musl ;; \
       arm64) TRIPLE=aarch64-unknown-linux-musl ;; \
