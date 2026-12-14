@@ -447,6 +447,18 @@ input, textarea { font: inherit; color: var(--ink); }
 .empty p { margin: 0; font-size: 13px; }
 .empty-line { padding: 14px 2px; color: var(--ink-3); font-size: 12.5px; }
 
+/* Version footer: reserved height so the link appearing after /api/version
+   resolves cannot shift the page. */
+.lib-foot {
+  min-height: 18px;
+  margin-top: 34px;
+  padding-bottom: env(safe-area-inset-bottom);
+  display: flex; justify-content: center;
+  font-size: 11px; letter-spacing: 0.3px;
+}
+.lib-foot a { color: var(--ink-3); transition: color 0.16s; }
+.lib-foot a:hover { color: var(--ink-2); }
+
 /* ---------- menus ---------- */
 .menu-backdrop { position: fixed; inset: 0; z-index: 60; }
 .menu {

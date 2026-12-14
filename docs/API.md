@@ -9,6 +9,7 @@ Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
 GET    /api/me                                   # current/effective user, impersonation state
 GET    /api/users?q=                             # admin only (403 otherwise)
 GET    /api/items?folder=&type=app|link&tag=&favorite=
+GET    /api/version                               # running build: {version, repo, git_sha?}
 GET    /api/items/{id}
 POST   /api/items          {title, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, links?: [{url,label?,icon?,tags?}], url?}
 POST   /api/items/quick    {url, title?, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, link_label?, link_icon?, link_tags?}

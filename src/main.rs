@@ -2113,6 +2113,7 @@ async fn main() {
         .route("/api/search", get(api::h_search))
         .route("/api/autocomplete", get(api::h_autocomplete))
         .route("/api/stats", get(api::h_stats))
+        .route("/api/version", get(api::h_version))
         .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::VERSION,"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
         .route("/", get(h_static))
         .route("/{*path}", get(h_static))

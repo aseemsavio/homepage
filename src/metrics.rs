@@ -3,6 +3,9 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Optional build stamp. Set LINQ_GIT_SHA in the build to tell a `main` deploy
+/// from a tagged release; absent otherwise.
+pub const GIT_SHA: Option<&str> = option_env!("LINQ_GIT_SHA");
 pub type HistogramMap = HashMap<String, (Vec<u64>, f64, u64)>;
 
 #[derive(Debug, Default)]

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import type { Item, ItemLink } from './api'
+import { api } from './api'
 import { ItemCard } from './components'
 import { Icon } from './icons'
 
@@ -37,6 +38,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   const [q, setQ] = useState('')
   const [sizes, setSizes] = useState<Record<'app' | 'link', Size>>({ app: 12, link: 12 })
   const [pages, setPages] = useState<Record<'app' | 'link', number>>({ app: 1, link: 1 })
+  const [version, setVersion] = useState('')
 
   const allApps = useMemo(() => items.filter(i => i.type === 'app'), [items])
   const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
@@ -44,6 +46,11 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   const links = useMemo(() => allLinks.filter(i => matches(i, q)).sort(byFolder), [allLinks, q])
 
   useEffect(() => { setPages({ app: 1, link: 1 }) }, [q, tab, sizes.app, sizes.link])
+  useEffect(() => {
+    let live = true
+    api.version().then(r => { if (live) setVersion(r.version) }).catch(() => {})
+    return () => { live = false }
+  }, [])
 
   const sections: ('app' | 'link')[] = tab === 'all' ? ['app', 'link'] : [tab]
   const total = apps.length + links.length
@@ -168,6 +175,14 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
           </section>
         )
       })}
+
+      <footer className="lib-foot">
+        {version && (
+          <a href="https://github.com/aseemsavio/linq" target="_blank" rel="noreferrer">
+            linq v{version}
+          </a>
+        )}
+      </footer>
     </main>
   )
 }

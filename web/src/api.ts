@@ -36,6 +36,7 @@ export const api = {
   recent: () => req<RecentGroups>('/api/recent'),
   recordRecent: (item_id: string, link_id: string) => req<{ok: boolean}>('/api/recent', { method: 'POST', body: JSON.stringify({ item_id, link_id }) }),
   stats: () => req<{items:number; links:number}>('/api/stats'),
+  version: () => req<{version: string; repo: string; git_sha?: string}>('/api/version'),
   users: (q?: string) => req<{users: any[]}>(`/api/users${q ? `?q=${encodeURIComponent(q)}` : ''}`),
 }
 
