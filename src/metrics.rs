@@ -3,6 +3,34 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version injected by the release pipeline (`--build-arg VERSION=<image tag>`).
+/// Falls back to the crate version for a plain local build. Empty means "unset".
+pub const BUILD_VERSION: &str = match option_env!("LINQ_VERSION") {
+    Some(v) => v,
+    None => "",
+};
+const FALLBACK_VERSION: &str = if BUILD_VERSION.is_empty() {
+    VERSION
+} else {
+    BUILD_VERSION
+};
+
+/// Version reported by the UI, `/metrics` and MCP.
+///
+/// Order of precedence: a runtime `LINQ_VERSION` (set by a chart or compose to
+/// the deployed image tag), then the value baked in by the release build, then
+/// the crate version. The image tag is the truth for a deployment, so the UI
+/// stops claiming the stale crate version.
+pub fn version() -> &'static str {
+    static OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let v = OVERRIDE.get_or_init(|| {
+        std::env::var("LINQ_VERSION")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    v.as_deref().unwrap_or(FALLBACK_VERSION)
+}
 /// Optional build stamp. Set LINQ_GIT_SHA in the build to tell a `main` deploy
 /// from a tagged release; absent otherwise.
 pub const GIT_SHA: Option<&str> = option_env!("LINQ_GIT_SHA");
@@ -76,7 +104,7 @@ impl Metrics {
     }
     pub fn render(&self, pool_idle: usize, pool_size: u32) -> String {
         let mut out = String::new();
-        out.push_str(&format!("# HELP linq_build_info linq build information\n# TYPE linq_build_info gauge\nlinq_build_info{{version=\"{}\"}} 1\n", esc(VERSION)));
+        out.push_str(&format!("# HELP linq_build_info linq build information\n# TYPE linq_build_info gauge\nlinq_build_info{{version=\"{}\"}} 1\n", esc(version())));
         // process metrics (best effort on Linux; zeros elsewhere)
         let (rss, cpu_secs) = process_stats();
         out.push_str(&format!("# HELP process_resident_memory_bytes Resident memory\n# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {}\n", rss));
@@ -232,6 +260,10 @@ mod tests {
             "/api/items/{id}"
         );
         assert_eq!(route_label("/", None), "/");
+    }
+    #[test]
+    fn version_is_non_empty() {
+        assert!(!version().is_empty());
     }
     #[test]
     fn render_contains_shape() {

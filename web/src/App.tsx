@@ -47,6 +47,7 @@ export default function App() {
   const [toastOut, setToastOut] = useState(false)
   const [menu, setMenu] = useState(false)
   const [paletteActive, setPaletteActive] = useState(false)
+  const [version, setVersion] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const toastTimer = useRef<number | undefined>(undefined)
 
@@ -83,6 +84,13 @@ export default function App() {
   useEffect(() => {
     document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'linq'
   }, [path])
+
+  useEffect(() => {
+    if (!user) return
+    let live = true
+    api.version().then(r => { if (live) setVersion(r.version) }).catch(() => {})
+    return () => { live = false }
+  }, [user])
 
   useEffect(() => {
     if (user && path.startsWith('/admin') && !user.can_impersonate) go('/')
@@ -244,6 +252,17 @@ export default function App() {
                 <button onClick={() => { window.location.href = '/auth/logout' }}>
                   <Icon name="logout" size={15} /> Sign out
                 </button>
+                <a
+                  className="menu-foot"
+                  href="https://github.com/aseemsavio/linq"
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => setMenu(false)}
+                >
+                  <Icon name="github" size={14} />
+                  <span>{version ? `linq v${version}` : 'linq'}</span>
+                  <Icon name="external" size={11} />
+                </a>
               </div>
             </>
           )}
@@ -265,6 +284,7 @@ export default function App() {
       ) : onLibrary ? (
         <Library
           items={items}
+          version={version}
           onOpen={openItem}
           onEdit={setEditItem}
           onDelete={doDelete}

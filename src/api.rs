@@ -1294,7 +1294,7 @@ pub async fn h_stats(
 /// Running build, for the UI footer. Additive: version always present, sha optional.
 pub async fn h_version() -> impl IntoResponse {
     let mut body = serde_json::json!({
-        "version": crate::metrics::VERSION,
+        "version": crate::metrics::version(),
         "repo": "https://github.com/aseemsavio/linq",
     });
     if let Some(sha) = crate::metrics::GIT_SHA {

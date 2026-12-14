@@ -68,6 +68,9 @@ services:
       OIDC_ISSUER_INTERNAL: "http://zitadel:8080"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      # Version shown in the UI and /metrics. Release images bake their tag in;
+      # a local compose build sets "dev" unless you pass e.g. LINQ_VERSION=0.0.4.
+      LINQ_VERSION: "${LINQ_VERSION:-dev}"
     healthcheck:
       test: ["CMD", "/linq", "healthcheck"]
       interval: 10s

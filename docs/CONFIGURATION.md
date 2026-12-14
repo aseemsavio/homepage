@@ -55,6 +55,7 @@ register the exact URI once with `linq oauth-client add` (see
 | Variable | Default | Purpose |
 |---|---|---|
 | `LOG_FORMAT` | `json` | `json` for production, `pretty` for local terminals |
+| `LINQ_VERSION` | build value | Version reported in the UI, `/metrics` (`linq_build_info`), MCP `serverInfo` and logs. Release images bake the tag in (`--build-arg VERSION=0.0.4`); set this at runtime to match your image tag, e.g. `LINQ_VERSION={{ .Values.image.tag }}` in Helm. Unset falls back to the baked value, then `Cargo.toml` |
 | `LOG_LEVEL` (or `RUST_LOG`) | `info` | tracing filter, e.g. `info,linq=debug` |
 | `METRICS_TOKEN` | *(none)* | If set, `/metrics` requires `Authorization: Bearer <token>`. If unset, `/metrics` is open: protect it at your proxy or scrape from a private network |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(none)* | Set to enable OTLP export (e.g. `http://collector:4318`). Unset = exporters disabled, logs still carry trace ids |

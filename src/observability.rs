@@ -38,7 +38,7 @@ fn sampler_from_env() -> Sampler {
 fn resource(service: &str) -> Resource {
     let mut kvs = vec![
         KeyValue::new("service.name", service.to_string()),
-        KeyValue::new("service.version", env!("CARGO_PKG_VERSION").to_string()),
+        KeyValue::new("service.version", crate::metrics::version().to_string()),
     ];
     if let Ok(extra) = std::env::var("OTEL_RESOURCE_ATTRIBUTES") {
         for part in extra.split(',') {

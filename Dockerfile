@@ -28,6 +28,11 @@ COPY migrations ./migrations
 COPY src ./src
 COPY --from=web /web/dist ./web/dist
 RUN rustup component add rustfmt
+# Release version baked into the binary. Static targets come from a release
+# tag, so the UI and /metrics report the image version, not the crate version.
+# Left empty, the binary falls back to CARGO_PKG_VERSION.
+ARG VERSION=""
+ENV LINQ_VERSION=${VERSION}
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) TRIPLE=x86_64-unknown-linux-musl ;; \

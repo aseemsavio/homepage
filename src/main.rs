@@ -1909,7 +1909,7 @@ async fn observability_middleware(
         otel_span = Some(s);
     }
     let span = tracing::info_span!("http.request",
-        service = "linq", version = metrics::VERSION,
+        service = "linq", version = metrics::version(),
         request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
         http.method = %method, http.route = "", http.status_code = tracing::field::Empty,
         latency_ms = tracing::field::Empty);
@@ -1961,12 +1961,12 @@ async fn observability_middleware(
         tracing::error!(
             method = %method, route = %route, status = status.as_u16(), latency_ms,
             request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
-            service = "linq", version = metrics::VERSION, "request failed");
+            service = "linq", version = metrics::version(), "request failed");
     } else if status.is_client_error() {
         tracing::warn!(
             method = %method, route = %route, status = status.as_u16(), latency_ms,
             request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
-            service = "linq", version = metrics::VERSION, "request rejected");
+            service = "linq", version = metrics::version(), "request rejected");
     }
     let mut resp = resp;
     if let Ok(v) = HeaderValue::from_str(&request_id) {
@@ -2180,7 +2180,7 @@ async fn main() {
     }
     let otel = observability::init_tracing(&config.log_format);
     let bind = config.bind_addr.clone();
-    tracing::info!(bind = %bind, public_origin = %config.public_origin, service = "linq", version = metrics::VERSION, "starting linq");
+    tracing::info!(bind = %bind, public_origin = %config.public_origin, service = "linq", version = metrics::version(), "starting linq");
     let disable_auth = config.disable_auth;
     let pool = match db::init_pool(&config.database_url, disable_auth).await {
         Ok(p) => p,
@@ -2227,7 +2227,7 @@ async fn main() {
         .route("/api/autocomplete", get(api::h_autocomplete))
         .route("/api/stats", get(api::h_stats))
         .route("/api/version", get(api::h_version))
-        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::VERSION,"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
+        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::version(),"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
         .route("/", get(h_static))
         .route("/{*path}", get(h_static))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))

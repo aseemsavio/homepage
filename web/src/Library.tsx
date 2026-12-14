@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { Item, ItemLink } from './api'
-import { api } from './api'
 import { ItemCard, ItemDetail } from './components'
 import { Icon } from './icons'
 
@@ -30,8 +29,9 @@ function byTitle(a: Item, b: Item) {
   return a.title.localeCompare(b.title)
 }
 
-export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
+export function Library({ items, version, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
   items: Item[]
+  version: string
   onOpen: (it: Item) => void
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
@@ -44,7 +44,6 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   const [q, setQ] = useState('')
   const [sizes, setSizes] = useState<Record<Section, Size>>({ app: 12, link: 12, fav: 12 })
   const [pages, setPages] = useState<Record<Section, number>>({ app: 1, link: 1, fav: 1 })
-  const [version, setVersion] = useState('')
   const [detail, setDetail] = useState<Item | null>(null)
   // Per-folder override, keyed by folder name. Folders without an entry use the
   // default: first folder rendered on the current page/tab is open.
@@ -172,11 +171,6 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   )
 
   useEffect(() => { setPages({ app: 1, link: 1, fav: 1 }) }, [q, tab, sizes.app, sizes.link, sizes.fav])
-  useEffect(() => {
-    let live = true
-    api.version().then(r => { if (live) setVersion(r.version) }).catch(() => {})
-    return () => { live = false }
-  }, [])
 
   const sections: Section[] = tab === 'all' ? ['app', 'link'] : [tab]
   const total = apps.length + links.length
