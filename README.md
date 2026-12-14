@@ -25,6 +25,18 @@ normalized for you (IPs, localhost and IPv6 get `http://`, domains get
 
 ![Library, dark](docs/assets/library-dark.png)
 
+Cards stay quiet: icon, title and one line of context, no chip soup. Click one
+for the detail sheet with the description, folder, tags, every link and its own
+tags, and a primary Open. On desktop, hovering a card shows a small cached
+OpenGraph thumbnail of its primary link, fetched by the server (loopback and
+private ranges blocked, no third-party request from your browser, nothing
+prefetched). Arrow keys move across cards and folder rows, Space opens the
+detail sheet, Enter opens the item immediately, Home and End jump to the ends.
+Folders start collapsed with just their name and count, except the first one,
+and a persistent favourite marker survives without hovering.
+
+![Item detail, dark](docs/assets/detail-dark.png)
+
 ## MCP: give your AI client your links
 
 linq ships a Streamable HTTP MCP server at `/mcp`. It is a first-class client
@@ -104,16 +116,21 @@ your groups, your lifecycle, your IdP. Not ours.
 
 ## Everything else that matters
 
-- **Library** with All / Apps / Links tabs, folder sections, per-type
-  pagination, and a 390 px mobile layout.
+- **Library** with All / Apps / Links / Favorites tabs, collapsible folder
+  sections, 12 / 24 / 48 per-type pagination, keyboard navigation and a 390 px
+  mobile layout.
 - **Three-step add flow**, folder and tag creation inline on Enter, icon
   picker with pinned search.
 - **Admin page** at `/admin` with user search and audited impersonation.
 - **Dark by default**, light on toggle, reduced-motion respected.
-- **Ops built in**: JSON logs with request and trace ids, Prometheus
-  `/metrics` with matched-route labels only, optional OTLP tracing,
-  `/healthz`, `/readyz` with a real `SELECT 1`, security headers, Origin
-  checks, graceful SIGTERM shutdown, `linq healthcheck` probe.
+- **Version you can see**: `linq vX.Y.Z` in the account menu and the library
+  footer, linking back to this repo. The version is baked in from the release
+  tag at image build time, so it matches the container you are running.
+- **Ops built in**: JSON logs with request and trace ids (WARN/ERROR only, no
+  per-request INFO line), gzip on JSON responses, Prometheus `/metrics` with
+  matched-route labels only, optional OTLP tracing, `/healthz`, `/readyz` with a
+  real `SELECT 1`, security headers, Origin checks, graceful SIGTERM shutdown,
+  `linq healthcheck` probe.
 - **Small on purpose**: read-only container as UID 10001, no shell, no
   package manager, no cron, no Redis, no sidecars.
 
@@ -176,6 +193,7 @@ Everything is an environment variable. Full reference with notes:
 | `ADMIN_EMAILS` | none | Comma-separated admin emails |
 | `OAUTH_ALLOWED_REDIRECT_ORIGINS` | none | Extra MCP client redirect origins |
 | `LOG_FORMAT` / `LOG_LEVEL` | `json` / `info` | Logging |
+| `LINQ_VERSION` | from the build tag | Version shown in the UI, `/metrics` and MCP. Release images bake it in; set only to override |
 | `METRICS_TOKEN` | none | Bearer required for `/metrics` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Enables OTLP tracing |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf`, `http/json`, `grpc` |

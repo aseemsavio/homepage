@@ -13,20 +13,26 @@ async function api(path, opts = {}) {
 }
 async function seed() {
   const items = [
-    ['Plex Media', 'plex.example.com', 'Movies and shows'],
-    ['Grafana', 'grafana.local', 'Homelab metrics'],
-    ['Home Assistant', 'ha.local:8123', 'House controls'],
-    ['Photo Library', 'photos.example.com/library', 'Family photos'],
-    ['Wiki', 'wiki.example.com/docs/home', 'Homelab notes'],
+    ['Plex Media', 'plex.example.com', 'Movies and shows', 'Homelab'],
+    ['Grafana', 'grafana.local', 'Homelab metrics', 'Homelab'],
+    ['Home Assistant', 'ha.local:8123', 'House controls', 'Homelab'],
+    ['Wiki', 'wiki.example.com/docs/home', 'Homelab notes', 'Notes'],
+    ['Photo Library', 'photos.example.com/library', 'Family photos', 'Media'],
+    ['Rust Book', 'doc.rust-lang.org/book', 'Language reference', 'Notes'],
   ];
   const created = [];
-  for (const [title, url, desc] of items) {
-    const r = await api('/api/items/quick', { method: 'POST', body: JSON.stringify({ url, title, description: desc, folder_name: 'Homelab', tags: ['infra'] }) });
+  for (const [title, url, desc, folder] of items) {
+    const r = await api('/api/items/quick', { method: 'POST', body: JSON.stringify({ url, title, description: desc, folder_name: folder, tags: ['infra'] }) });
     if (r.item) {
       await api(`/api/items/${r.item.id}/links`, { method: 'POST', body: JSON.stringify({ url: 'http://192.168.1.5:32400', label: 'direct ip' }) });
       await api(`/api/items/${r.item.id}/links`, { method: 'POST', body: JSON.stringify({ url: 'https://vpn.example.com/' + title.toLowerCase().replace(/\s+/g, '-'), label: 'vpn' }) });
       created.push(r.item);
     }
+  }
+  // Favorites so the Favorites tab and the card marker are visible.
+  for (const title of ['Grafana', 'Wiki']) {
+    const it = created.find(c => c.title === title);
+    if (it) await api(`/api/items/${it.id}`, { method: 'PATCH', body: JSON.stringify({ is_favorite: true }) });
   }
   // 3 most used + 2 last used for recents grouping
   const counts = [5, 4, 3, 1, 1];
@@ -59,8 +65,14 @@ try {
   await page.keyboard.press('Escape');
 
   await page.getByLabel('Library').click();
-  await page.waitForTimeout(900);
+  await page.waitForTimeout(1100);
   await page.screenshot({ path: OUT + 'library-dark.png' });
+
+  // Card detail sheet: description, tags, every link, primary actions.
+  await page.locator('.card-hit').first().click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: OUT + 'detail-dark.png' });
+  await page.keyboard.press('Escape');
 
   console.log('screenshots written to', OUT);
 } finally {

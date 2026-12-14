@@ -270,7 +270,7 @@ function cardSubtitle(item: Item) {
   return item.description || (item.type === 'app' ? 'App' : 'Link')
 }
 
-export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, index = 0 }: {
+export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, onPreview, onPreviewEnd, index = 0 }: {
   item: Item
   onOpen: (it: Item) => void
   onDetail: (it: Item) => void
@@ -278,10 +278,27 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
   onCopy: (it: Item) => void
+  onPreview?: (it: Item, rect: DOMRect) => void
+  onPreviewEnd?: () => void
   index?: number
 }) {
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [removing, setRemoving] = useState(false)
+  const previewTimer = useRef<number | undefined>(undefined)
+
+  // Desktop only: a short dwell before anything is fetched, so sweeping the
+  // mouse across the grid does not fire a request per card.
+  const startPreview = (e: React.MouseEvent<HTMLElement>) => {
+    if (!onPreview) return
+    if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return
+    const el = e.currentTarget
+    window.clearTimeout(previewTimer.current)
+    previewTimer.current = window.setTimeout(() => onPreview(item, el.getBoundingClientRect()), 350)
+  }
+  const stopPreview = () => {
+    window.clearTimeout(previewTimer.current)
+    onPreviewEnd?.()
+  }
 
   useEffect(() => {
     if (!menuPos) return
@@ -314,7 +331,12 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
   }
 
   return (
-    <article className={`card ${item.is_favorite ? 'fav' : ''} ${removing ? 'removing' : ''}`} style={{ animationDelay: `${Math.min(index, 14) * 26}ms` }}>
+    <article
+      className={`card ${item.is_favorite ? 'fav' : ''} ${removing ? 'removing' : ''}`}
+      style={{ animationDelay: `${Math.min(index, 14) * 26}ms` }}
+      onMouseEnter={startPreview}
+      onMouseLeave={stopPreview}
+    >
       <button
         className="card-hit"
         onClick={() => onDetail(item)}
@@ -383,8 +405,6 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
   onToggleFav: (it: Item) => void
   onCopy: (it: Item) => void
 }) {
-  const [preview, setPreview] = useState<'idle' | 'loading' | 'ok' | 'none'>('idle')
-  const primary = item.links[0]
   const sheetRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => { sheetRef.current?.focus() }, [])
   useEffect(() => {
@@ -392,18 +412,6 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
-
-  // Explicit action only: clicking here is the only way a preview fetch runs.
-  const loadPreview = async () => {
-    if (!primary || preview === 'loading') return
-    setPreview('loading')
-    try {
-      const r = await api.linkPreview(item.id, primary.id)
-      setPreview(r.preview.available ? 'ok' : 'none')
-    } catch {
-      setPreview('none')
-    }
-  }
 
   return createPortal(
     <div className="overlay" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={item.title}>
@@ -433,24 +441,6 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
 
         <div className="sheet-body detail-body">
           {item.description && <p className="detail-desc">{item.description}</p>}
-          {primary && (
-            <div className="detail-preview-wrap">
-              {preview === 'ok' ? (
-                <img
-                  className="detail-preview"
-                  src={api.linkPreviewUrl(item.id, primary.id)}
-                  alt=""
-                  loading="lazy"
-                />
-              ) : (
-                <button className="detail-preview-cta" onClick={loadPreview} disabled={preview === 'loading'}>
-                  <Icon name="image" size={15} />
-                  {preview === 'loading' ? 'Fetching preview' : preview === 'none' ? 'Try preview again' : 'Show preview'}
-                </button>
-              )}
-              {preview === 'none' && <span className="detail-preview-note">No preview available for this site</span>}
-            </div>
-          )}
           {item.tags.length > 0 && (
             <div className="chips detail-chips">
               {item.tags.map(t => <span key={t} className="tag">{t}</span>)}

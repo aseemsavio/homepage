@@ -451,23 +451,21 @@ input, textarea { font: inherit; color: var(--ink); }
 .detail-body { display: grid; gap: 14px; padding-top: 14px; }
 .detail-desc { margin: 0; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
 .detail-chips { gap: 6px; }
-.detail-preview-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.detail-preview {
-  width: 200px; height: 140px; object-fit: cover;
-  border-radius: var(--radius); background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line);
+/* Hover preview on library cards: cached OpenGraph thumbnail served by linq,
+   so the browser never talks to the linked host. Desktop pointers only. */
+.card-preview {
+  position: fixed; z-index: 55; overflow: hidden;
+  border-radius: var(--radius); background: var(--elev);
+  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--line-strong);
+  pointer-events: none;
+  animation: previewIn 0.18s var(--ease) both;
 }
-.detail-preview-cta {
-  display: inline-flex; align-items: center; gap: 7px;
-  height: 32px; padding: 0 12px; border-radius: var(--pill);
-  background: var(--surface); color: var(--ink-2);
-  font-size: 10.5px; font-weight: 700; letter-spacing: 1.1px; text-transform: uppercase;
-  box-shadow: inset 0 0 0 1px var(--line);
-  transition: background 0.15s, color 0.15s;
+.card-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
+@media (hover: none), (pointer: coarse) { .card-preview { display: none; } }
+@keyframes previewIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
 }
-.detail-preview-cta:hover:not(:disabled) { background: var(--surface-2); color: var(--ink); }
-.detail-preview-cta:disabled { opacity: 0.6; cursor: default; }
-.detail-preview-note { font-size: 11.5px; color: var(--ink-3); }
 .detail-links { display: grid; gap: 6px; }
 .detail-link { text-decoration: none; transition: background 0.16s, box-shadow 0.16s; }
 .detail-link:hover { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-strong); }

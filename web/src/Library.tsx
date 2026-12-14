@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Item, ItemLink } from './api'
+import { api } from './api'
 import { ItemCard, ItemDetail } from './components'
 import { Icon } from './icons'
 
@@ -29,6 +31,17 @@ function byTitle(a: Item, b: Item) {
   return a.title.localeCompare(b.title)
 }
 
+/** Place the hover box below the card, above it when there is no room. */
+function previewBox(rect: DOMRect) {
+  const w = 240
+  const h = 150
+  const pad = 8
+  const left = Math.min(Math.max(pad, rect.left), window.innerWidth - w - pad)
+  let top = rect.bottom + 10
+  if (top + h > window.innerHeight - pad) top = Math.max(pad, rect.top - h - 10)
+  return { left, top, width: w, height: h }
+}
+
 export function Library({ items, loading, version, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
   items: Item[]
   loading?: boolean
@@ -51,6 +64,11 @@ export function Library({ items, loading, version, onOpen, onEdit, onDelete, onT
   const [folderOpen, setFolderOpen] = useState<Record<string, boolean>>({})
   const pageRef = useRef<HTMLElement | null>(null)
   const originRef = useRef<HTMLElement | null>(null)
+  // One hover preview at a time, cached per item so a second hover is instant
+  // and never re-fetches. Desktop pointers only; touch never gets here.
+  const [preview, setPreview] = useState<{ id: string; linkId: string; rect: DOMRect; state: 'loading' | 'ok' | 'none' } | null>(null)
+  const previewSeen = useRef<Record<string, 'ok' | 'none'>>({})
+  const previewToken = useRef(0)
   const lastFocus = useRef<HTMLElement | null>(null)
   // Return focus to the card that opened the sheet, so Escape does not drop the
   // keyboard user back at the top of the page.
@@ -59,6 +77,45 @@ export function Library({ items, loading, version, onOpen, onEdit, onDelete, onT
     lastFocus.current = (a && a !== document.body ? a : originRef.current) || null
     setDetail(it)
   }
+  const startPreview = (it: Item, rect: DOMRect) => {
+    const link = it.links[0]
+    if (!link) return
+    const known = previewSeen.current[it.id]
+    setPreview({ id: it.id, linkId: link.id, rect, state: known ?? 'loading' })
+    if (known) return
+    const token = ++previewToken.current
+    api.linkPreview(it.id, link.id)
+      .then(r => {
+        const state = r.preview.available ? 'ok' : 'none'
+        previewSeen.current[it.id] = state
+        if (token === previewToken.current) {
+          setPreview(p => (p && p.id === it.id ? { ...p, state } : p))
+        }
+      })
+      .catch(() => {
+        previewSeen.current[it.id] = 'none'
+        if (token === previewToken.current) {
+          setPreview(p => (p && p.id === it.id ? { ...p, state: 'none' } : p))
+        }
+      })
+  }
+  const endPreview = () => {
+    previewToken.current++
+    setPreview(null)
+  }
+
+  // The box is anchored to a scrolled card, so it goes away when the page moves.
+  useEffect(() => {
+    if (!preview) return
+    const clear = () => setPreview(null)
+    window.addEventListener('scroll', clear, true)
+    window.addEventListener('resize', clear)
+    return () => {
+      window.removeEventListener('scroll', clear, true)
+      window.removeEventListener('resize', clear)
+    }
+  }, [preview])
+
   const closeDetail = () => {
     setDetail(null)
     window.requestAnimationFrame(() => {
@@ -306,6 +363,8 @@ export function Library({ items, loading, version, onOpen, onEdit, onDelete, onT
                     onDelete={onDelete}
                     onToggleFav={onToggleFav}
                     onCopy={onCopy}
+                    onPreview={startPreview}
+                    onPreviewEnd={endPreview}
                   />
                 ))}
               </div>
@@ -342,6 +401,8 @@ export function Library({ items, loading, version, onOpen, onEdit, onDelete, onT
                             onDelete={onDelete}
                             onToggleFav={onToggleFav}
                             onCopy={onCopy}
+                            onPreview={startPreview}
+                            onPreviewEnd={endPreview}
                           />
                         ))}
                       </div>
@@ -361,6 +422,13 @@ export function Library({ items, loading, version, onOpen, onEdit, onDelete, onT
           </a>
         )}
       </footer>
+
+      {preview && preview.state === 'ok' && createPortal(
+        <div className="card-preview" style={previewBox(preview.rect)} aria-hidden="true">
+          <img src={api.linkPreviewUrl(preview.id, preview.linkId)} alt="" />
+        </div>,
+        document.body,
+      )}
 
       {detail && (
         <ItemDetail

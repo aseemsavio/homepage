@@ -137,8 +137,8 @@ horizontally, so enforce any rate limits at your edge/reverse proxy.
 Mutating `/api` requests with a foreign `Origin` get `403`; absent
 `Origin` (non-browser clients) is allowed. No CORS headers are sent.
 
-Link previews are opt-in per link and fetch user-supplied URLs from the
-server, so they are treated as SSRF surface: loopback, RFC1918, IPv6
+Link previews are fetched on card hover (desktop pointers only, never on page
+load, never on touch) and cached per link, so they are treated as SSRF surface: loopback, RFC1918, IPv6
 link-local, CGNAT and cloud metadata addresses are refused, every redirect hop
 is re-resolved and pinned to the checked address, responses are capped
 (512 KiB HTML, 2 MiB image), requests are timeout-bound, and no cookies are
