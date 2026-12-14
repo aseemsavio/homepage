@@ -6,6 +6,8 @@ import { Icon } from './icons'
 
 const SIZES = [12, 24, 48, 0] as const
 type Size = typeof SIZES[number]
+type Section = 'app' | 'link' | 'fav'
+type Tab = 'all' | Section
 
 function matches(it: Item, q: string) {
   if (!q) return true
@@ -24,6 +26,10 @@ function byFolder(a: Item, b: Item) {
   return (a.folder_name || 'Home').localeCompare(b.folder_name || 'Home') || a.title.localeCompare(b.title)
 }
 
+function byTitle(a: Item, b: Item) {
+  return a.title.localeCompare(b.title)
+}
+
 export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
   items: Item[]
   onOpen: (it: Item) => void
@@ -34,10 +40,10 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   onRecordLink: (it: Item, link: ItemLink) => void
   onAdd: () => void
 }) {
-  const [tab, setTab] = useState<'all' | 'app' | 'link'>('all')
+  const [tab, setTab] = useState<Tab>('all')
   const [q, setQ] = useState('')
-  const [sizes, setSizes] = useState<Record<'app' | 'link', Size>>({ app: 12, link: 12 })
-  const [pages, setPages] = useState<Record<'app' | 'link', number>>({ app: 1, link: 1 })
+  const [sizes, setSizes] = useState<Record<Section, Size>>({ app: 12, link: 12, fav: 12 })
+  const [pages, setPages] = useState<Record<Section, number>>({ app: 1, link: 1, fav: 1 })
   const [version, setVersion] = useState('')
   const [detail, setDetail] = useState<Item | null>(null)
   // Per-folder override, keyed by folder name. Folders without an entry use the
@@ -48,18 +54,22 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
   const apps = useMemo(() => allApps.filter(i => matches(i, q)).sort(byFolder), [allApps, q])
   const links = useMemo(() => allLinks.filter(i => matches(i, q)).sort(byFolder), [allLinks, q])
+  const favs = useMemo(
+    () => items.filter(i => i.is_favorite && matches(i, q)).sort(byTitle),
+    [items, q],
+  )
 
-  useEffect(() => { setPages({ app: 1, link: 1 }) }, [q, tab, sizes.app, sizes.link])
+  useEffect(() => { setPages({ app: 1, link: 1, fav: 1 }) }, [q, tab, sizes.app, sizes.link, sizes.fav])
   useEffect(() => {
     let live = true
     api.version().then(r => { if (live) setVersion(r.version) }).catch(() => {})
     return () => { live = false }
   }, [])
 
-  const sections: ('app' | 'link')[] = tab === 'all' ? ['app', 'link'] : [tab]
+  const sections: Section[] = tab === 'all' ? ['app', 'link'] : [tab]
   const total = apps.length + links.length
 
-  const pageSlice = (list: Item[], t: 'app' | 'link') => {
+  const pageSlice = (list: Item[], t: Section) => {
     const size = sizes[t]
     if (!size) return list
     const start = (pages[t] - 1) * size
@@ -88,6 +98,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
           ['all', 'All', total],
           ['app', 'Apps', apps.length],
           ['link', 'Links', links.length],
+          ['fav', 'Favorites', favs.length],
         ] as const).map(([key, label, n]) => (
           <button key={key} role="tab" aria-selected={tab === key} className={`tab ${tab === key ? 'on' : ''}`} onClick={() => setTab(key)}>
             {label} <i>{n}</i>
@@ -95,7 +106,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
         ))}
       </div>
 
-      {total === 0 && !q && (
+      {total === 0 && !q && tab !== 'fav' && (
         <div className="empty">
           <span className="ring"><Icon name="grid" size={22} /></span>
           <h3>Nothing yet</h3>
@@ -103,7 +114,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
         </div>
       )}
 
-      {total === 0 && q && (
+      {total === 0 && q && tab !== 'fav' && (
         <div className="empty">
           <span className="ring"><Icon name="search" size={22} /></span>
           <h3>No matches</h3>
@@ -111,27 +122,42 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
         </div>
       )}
 
+      {tab === 'fav' && favs.length === 0 && (
+        <div className="empty">
+          <span className="ring"><Icon name="star" size={22} /></span>
+          <h3>{q ? 'No matches' : 'No favorites yet'}</h3>
+          <p>{q ? 'Nothing favorited matches that filter.' : 'Tap the star on any card to pin it here, in any folder.'}</p>
+          {q && <button className="btn ghost" onClick={() => setQ('')}>Clear</button>}
+        </div>
+      )}
+
       {sections.map(t => {
-        const list = t === 'app' ? apps : links
-        if (total === 0) return null
+        const list = t === 'app' ? apps : t === 'link' ? links : favs
+        if (total === 0 && t !== 'fav') return null
         const size = sizes[t]
         const totalPages = size ? Math.max(1, Math.ceil(list.length / size)) : 1
-        if (list.length === 0 && tab === 'all') return null
+        if (list.length === 0 && (tab === 'all' || t === 'fav')) return null
         const page = Math.min(pages[t], totalPages)
         const slice = pageSlice(list, t)
+        const label = t === 'app' ? 'Apps' : t === 'link' ? 'Links' : 'Favorites'
+        // Favorites cut across folders, so they render as one flat grid.
         const groups: { name: string; items: Item[] }[] = []
-        for (const it of slice) {
-          const name = it.folder_name || 'Home'
-          const g = groups[groups.length - 1]
-          if (g && g.name === name) g.items.push(it)
-          else groups.push({ name, items: [it] })
+        if (t === 'fav') {
+          groups.push({ name: '', items: slice })
+        } else {
+          for (const it of slice) {
+            const name = it.folder_name || 'Home'
+            const g = groups[groups.length - 1]
+            if (g && g.name === name) g.items.push(it)
+            else groups.push({ name, items: [it] })
+          }
         }
         return (
           <section className="lib-section" key={t}>
             <div className="lib-section-head">
-              <h2>{t === 'app' ? 'Apps' : 'Links'} <b>{list.length}</b></h2>
+              <h2>{label} <b>{list.length}</b></h2>
               <div className="pager">
-                <div className="sizes" role="group" aria-label={`Page size for ${t === 'app' ? 'apps' : 'links'}`}>
+                <div className="sizes" role="group" aria-label={`Page size for ${label.toLowerCase()}`}>
                   {SIZES.map(s => (
                     <button key={s} className={sizes[t] === s ? 'on' : ''} onClick={() => setSizes(prev => ({ ...prev, [t]: s }))}>
                       {s === 0 ? 'All' : s}
@@ -152,7 +178,23 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
 
             {list.length === 0 && <div className="empty-line">None</div>}
 
-            {groups.map((g, gi) => {
+            {t === 'fav' ? (
+              <div className="grid">
+                {slice.map((it, i) => (
+                  <ItemCard
+                    key={it.id}
+                    item={it}
+                    index={i}
+                    onOpen={onOpen}
+                    onDetail={setDetail}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                    onToggleFav={onToggleFav}
+                    onCopy={onCopy}
+                  />
+                ))}
+              </div>
+            ) : groups.map((g, gi) => {
               const panelId = `folder-${t}-${g.name.replace(/[^a-zA-Z0-9_-]/g, '-')}`
               // Only the first folder rendered on this page/tab opens by default.
               const open = folderOpen[g.name] ?? (t === sections[0] && gi === 0)
