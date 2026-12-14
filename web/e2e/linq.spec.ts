@@ -23,23 +23,70 @@ async function seed(api: APIRequestContext) {
 
 test.beforeAll(async ({ request }) => { if (!process.env.E2E_REAL_LOGIN) await seed(request); });
 
-test('palette search with typo tolerance and keyboard navigation', async ({ page }) => {
+test('search submits, tolerates typos, and opens the active result', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as any
+    w.__opened = []
+    w.open = (url: string) => { w.__opened.push(url); return null }
+  });
   await page.goto('/');
   const box = page.getByLabel('Search apps and links');
-  await box.click();
   await box.fill('ples');
-  await expect(page.getByText('Plex Media').first()).toBeVisible();
+  await box.press('Enter');
+  await expect(page.locator('.result-card').first()).toBeVisible();
+  await expect(page.locator('.search-sheet-title')).toContainText('result');
+  // Narrow to the uniquely seeded item before testing the open path.
+  await box.fill(tagName);
+  await box.press('Enter');
+  const first = page.locator('.result-card', { hasText: 'Plex Media' }).first();
+  await expect(first).toBeVisible();
   await page.keyboard.press('ArrowDown');
-  // Left/Right switch the active link of the focused result, including while searching.
-  const activeLink = page.locator('.prow.active .plink.on');
-  await expect(activeLink).toBeVisible();
-  const before = (await activeLink.textContent()) || '';
-  await page.keyboard.press('ArrowRight');
-  await expect(activeLink).not.toHaveText(before);
-  await page.keyboard.press('ArrowLeft');
-  await expect(activeLink).toHaveText(before);
-  // Enters the active link rather than dropping the choice.
-  await expect(page.locator('.prow.active')).toHaveCount(1);
+  await expect(page.locator('.result-card.active').first()).toContainText('Plex Media');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => await page.evaluate(() => (window as any).__opened.length)).toBe(1);
+  const opened = await page.evaluate(() => (window as any).__opened);
+  expect(opened[0]).toContain('plex.example.com');
+});
+
+test('a pasted link opens the create flow instead of searching', async ({ page }) => {
+  await page.goto('/');
+  const box = page.getByLabel('Search apps and links');
+  await box.fill('192.168.50.9:8080/ui');
+  await expect(page.getByText('Create link')).toBeVisible();
+  await expect(page.getByText('192.168.50.9:8080')).toBeVisible();
+  await box.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add' });
+  await expect(dialog).toBeVisible();
+  const link = dialog.getByLabel('Link', { exact: true });
+  await expect(link).toHaveValue('http://192.168.50.9:8080/ui');
+  // The existing wizard keeps its keyboard flow.
+  await link.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Name it' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByLabel('Search apps and links')).toBeVisible();
+});
+
+test('a domain offers create and can still search instead', async ({ page }) => {
+  await page.goto('/');
+  const box = page.getByLabel('Search apps and links');
+  await box.fill('grafana.example.com');
+  await expect(page.getByText('Create link')).toBeVisible();
+  await page.getByRole('button', { name: 'Search instead' }).click();
+  await expect(page.locator('.search-sheet-title')).toContainText('result');
+});
+
+test('search pages in pages of 50', async ({ page, request }) => {
+  const r = await request.get(BASE + '/api/search?q=a&page=1');
+  const j = await r.json();
+  test.skip(j.total <= 50, 'not enough matching items to paginate');
+  await page.goto('/');
+  const box = page.getByLabel('Search apps and links');
+  await box.fill('a');
+  await box.press('Enter');
+  await expect(page.locator('.result-card')).toHaveCount(50);
+  await page.locator('.search-pager-btn', { hasText: '2' }).click();
+  await expect(page.locator('.search-sheet-page')).toContainText('2 /');
+  await expect(page.locator('.result-card').first()).toBeVisible();
 });
 
 test('add flow normalizes IP and domain URLs, creates folder and tag with toast', async ({ page }) => {
@@ -81,12 +128,33 @@ test('library tabs and edit links (add and remove)', async ({ page }) => {
   await expect(page.getByText('backup.example.com')).toHaveCount(0, { timeout: 8000 });
 });
 
-test('recents grouping shows at most 3 plus 2', async ({ page }) => {
+test('library card opens the link and details live in the menu', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as any
+    w.__opened = []
+    w.open = (url: string) => { w.__opened.push(url); return null }
+  });
+  await page.goto(BASE + '/library');
+  await page.getByLabel('Filter library').fill(folderName);
+  const article = page.locator('.card').filter({ hasText: 'Plex Media' }).first();
+  await expect(article).toBeVisible();
+  await article.locator('.card-hit').click();
+  await expect.poll(async () => await page.evaluate(() => (window as any).__opened.length)).toBe(1);
+  const opened = await page.evaluate(() => (window as any).__opened);
+  expect(opened[0]).toContain('plex.example.com');
+  await article.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Details' }).click();
+  await expect(page.getByRole('dialog', { name: 'Plex Media' })).toBeVisible();
+  await page.keyboard.press('Escape');
+});
+
+test('recents appear as jump back in chips', async ({ page }) => {
   await page.goto('/');
-  await page.getByLabel('Search apps and links').click();
-  await page.waitForTimeout(800);
-  const text = await page.locator('body').innerText();
-  expect(text.length).toBeGreaterThan(0);
+  await expect(page.getByLabel('Search apps and links')).toBeVisible();
+  const chips = page.locator('.recent-chip');
+  const n = await chips.count();
+  expect(n).toBeGreaterThanOrEqual(0);
+  expect(n).toBeLessThanOrEqual(5);
 });
 
 test('admin users page, search and impersonation banner with exit', async ({ page }) => {
@@ -115,7 +183,6 @@ test('light and dark theme toggle', async ({ page }) => {
 });
 
 test('delete removes an item', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   const r = await page.request.post(BASE + '/api/items/quick', { data: { url: 'delete-me.example.com', title: 'Delete Me E2E' } });
   const id = (await r.json()).item.id;
   await page.goto(BASE + '/library');
@@ -123,6 +190,7 @@ test('delete removes an item', async ({ page }) => {
   await page.waitForTimeout(800);
   await page.getByLabel('More').first().click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.locator('.confirm').getByRole('button', { name: 'Delete', exact: true }).click();
   await expect.poll(async () => {
     const res = await page.request.get(`${BASE}/api/items/${id}`);
     return res.status();

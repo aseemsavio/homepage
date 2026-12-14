@@ -1,9 +1,13 @@
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use std::time::Duration;
 
 pub async fn init_pool(database_url: &str, disable_auth: bool) -> Result<PgPool, sqlx::Error> {
     for i in 0..30 {
         match PgPoolOptions::new()
             .max_connections(10)
+            // Fail fast instead of letting requests queue behind a saturated
+            // pool for the full 30s request timeout.
+            .acquire_timeout(Duration::from_secs(5))
             .connect(database_url)
             .await
         {

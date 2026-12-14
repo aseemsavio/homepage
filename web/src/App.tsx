@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, hostOf, type Item, type ItemLink, type RecentGroups, type User } from './api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, type Item, type ItemLink, type RecentGroups, type User } from './api'
 import { Icon } from './icons'
-import { Palette, AddWizard, EditSheet } from './components'
+import { AddWizard, EditSheet } from './components'
+import { SearchStage } from './Search'
 import { Library } from './Library'
 import { Admin } from './Admin'
 
@@ -47,7 +48,7 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [toastOut, setToastOut] = useState(false)
   const [menu, setMenu] = useState(false)
-  const [paletteActive, setPaletteActive] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [version, setVersion] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const toastTimer = useRef<number | undefined>(undefined)
@@ -97,8 +98,8 @@ export default function App() {
       } catch (e: any) {
         if (e.status !== 401) setErr(e.message)
       } finally { setAuthLoading(false) }
-      // The palette searches server-side and only needs recents, so the whole
-      // library payload no longer blocks the first paint.
+      // Search and recents load independently, so the library payload never
+      // blocks the first paint of the search stage.
       if (signedIn) loadItems()
     })()
   }, [loadRecent, loadItems])
@@ -317,17 +318,20 @@ export default function App() {
           onAdd={() => { setAddUrl(''); setAddOpen(true) }}
         />
       ) : (
-        <Home
-          items={items}
+        <SearchStage
           recent={recent}
           inputRef={inputRef}
           onOpen={openItem}
           onAdd={(q) => { setAddUrl(q); setAddOpen(true) }}
-          onPaletteChange={setPaletteActive}
+          onEdit={setEditItem}
+          onDelete={doDelete}
+          onToggleFav={toggleFav}
+          onCopy={copyItem}
+          onActiveChange={setSearchOpen}
         />
       )}
 
-      {!paletteActive && !onAdmin && (
+      {!searchOpen && !onAdmin && (
         <button className="fab" onClick={() => { setAddUrl(''); setAddOpen(true) }} aria-label="Add">
           <Icon name="plus" size={20} />
         </button>
@@ -369,26 +373,4 @@ export default function App() {
   )
 }
 
-function Home({ items, recent, inputRef, onOpen, onAdd, onPaletteChange }: {
-  items: Item[]
-  recent: RecentGroups
-  inputRef: React.Ref<HTMLInputElement>
-  onOpen: (it: Item, link?: ItemLink) => void
-  onAdd: (q: string) => void
-  onPaletteChange?: (active: boolean) => void
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  const onMove = (e: React.PointerEvent) => {
-    const el = ref.current
-    if (!el) return
-    const r = el.getBoundingClientRect()
-    el.style.setProperty('--mx', `${e.clientX - r.left}px`)
-    el.style.setProperty('--my', `${e.clientY - r.top}px`)
-  }
-  return (
-    <main className="home" onPointerMove={onMove} ref={ref}>
-      <div className="spotlight" />
-      <Palette items={items} recent={recent} onOpenItem={onOpen} onAdd={onAdd} inputRef={inputRef} onActiveChange={onPaletteChange} />
-    </main>
-  )
-}
+

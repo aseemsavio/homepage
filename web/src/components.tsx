@@ -1,260 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { api, hostOf, detectType, normalizeUrl, type Item, type ItemLink, type RecentGroups } from './api'
+import { api, hostOf, detectType, normalizeUrl, type Item, type ItemLink } from './api'
 import { Icon, ICON_NAMES } from './icons'
-
-export function tileBg(_color: string) {
-  return 'var(--surface-2)'
-}
-
-function useDebouncedSearch(q: string) {
-  const [raw, setRaw] = useState<{ score: number; item: Item }[] | null>(null)
-  const [loading, setLoading] = useState(false)
-  const seq = useRef(0)
-  useEffect(() => {
-    const term = q.trim()
-    if (!term) { setRaw(null); setLoading(false); return }
-    setLoading(true)
-    const id = ++seq.current
-    const t = setTimeout(() => {
-      api.search(term)
-        .then(r => { if (id === seq.current) setRaw(r.items) })
-        .catch(() => { if (id === seq.current) setRaw([]) })
-        .finally(() => { if (id === seq.current) setLoading(false) })
-    }, 140)
-    return () => clearTimeout(t)
-  }, [q])
-  return { raw, loading }
-}
-
-export function Palette({ items, recent, onOpenItem, onAdd, inputRef, autoFocus, onActiveChange }: {
-  items: Item[]
-  recent: RecentGroups
-  onOpenItem: (it: Item, link?: ItemLink) => void
-  onAdd: (q: string) => void
-  inputRef: React.Ref<HTMLInputElement>
-  autoFocus?: boolean
-  onActiveChange?: (active: boolean) => void
-}) {
-  const [q, setQ] = useState('')
-  const [open, setOpen] = useState(false)
-  const [focused, setFocused] = useState(false)
-  const [active, setActive] = useState(0)
-  const [linkIdx, setLinkIdx] = useState(0)
-  const [closing, setClosing] = useState(false)
-  const localRef = useRef<HTMLInputElement | null>(null)
-  const panelRef = useRef<HTMLDivElement | null>(null)
-  const bindRef = (el: HTMLInputElement | null) => {
-    localRef.current = el
-    if (typeof inputRef === 'function') inputRef(el)
-    else if (inputRef) (inputRef as any).current = el
-  }
-  const clear = () => { setQ(''); localRef.current?.focus(); setOpen(true) }
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '')
-  const { raw, loading } = useDebouncedSearch(q)
-  const searching = q.trim().length > 0
-
-  const frequent = recent.frequent
-  const recentList = recent.recent
-  const recentEntries = useMemo(() => [...frequent, ...recentList], [frequent, recentList])
-  const recentDefault = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const r of recentEntries) if (!m.has(r.item.id)) m.set(r.item.id, r.link_id)
-    return m
-  }, [recentEntries])
-  const list: Item[] = searching ? (raw ?? []).map(r => r.item) : recentEntries.map(r => r.item)
-
-  useEffect(() => { setActive(0) }, [q])
-  useEffect(() => { if (open) setActive(0) }, [open])
-  useEffect(() => {
-    const p = panelRef.current
-    const el = p?.querySelector<HTMLElement>('.prow.active')
-    if (!p || !el) return
-    const top = el.offsetTop
-    if (top < p.scrollTop) p.scrollTop = Math.max(0, top - 8)
-    else if (top + el.offsetHeight > p.scrollTop + p.clientHeight) p.scrollTop = top + el.offsetHeight - p.clientHeight + 8
-  }, [active, list.length])
-  useEffect(() => { onActiveChange?.(open) }, [open, onActiveChange])
-  useEffect(() => () => { onActiveChange?.(false) }, [onActiveChange])
-
-  useEffect(() => {
-    if (!searching && list[active]) {
-      const it = list[active]
-      const wanted = recentDefault.get(it.id)
-      const idx = it.links.findIndex(l => l.id === wanted)
-      setLinkIdx(idx >= 0 ? idx : 0)
-    } else {
-      setLinkIdx(0)
-    }
-  }, [active, q, recentDefault])
-
-  const close = () => { setClosing(true); setTimeout(() => { setOpen(false); setClosing(false) }, 130) }
-
-  const pick = (it: Item, link?: ItemLink) => {
-    if (closing) return
-    const chosen = link || it.links[linkIdx] || it.links[0]
-    close()
-    setQ('')
-    onOpenItem(it, chosen)
-    setFocused(false)
-    localRef.current?.blur()
-  }
-  const create = () => { const term = q.trim(); close(); setQ(''); onAdd(term); setFocused(false); localRef.current?.blur() }
-
-  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const links = list[active]?.links || []
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      if (!open) { setOpen(true); return }
-      setActive(a => Math.min(a + 1, Math.max(list.length - 1, 0)))
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      setActive(a => Math.max(a - 1, 0))
-    } else if (e.key === 'ArrowRight' && links.length > 1) {
-      e.preventDefault()
-      setLinkIdx(i => (i + 1) % links.length)
-    } else if (e.key === 'ArrowLeft' && links.length > 1) {
-      e.preventDefault()
-      setLinkIdx(i => (i - 1 + links.length) % links.length)
-    } else if (e.key === 'Enter') {
-      e.preventDefault()
-      if (list[active]) pick(list[active])
-      else if (searching) create()
-    } else if (e.key === 'Escape') {
-      e.preventDefault(); close(); (e.target as HTMLInputElement).blur(); setFocused(false)
-    }
-  }
-
-  const row = (it: Item, i: number) => {
-    const tags = it.tags.slice(0, 2)
-    const isActive = i === active
-    const selected = isActive ? (it.links[linkIdx] || it.links[0]) : it.links[0]
-    return (
-      <div
-        key={it.id}
-        className={`prow ${isActive ? 'active' : ''}`}
-        style={{ animationDelay: `${Math.min(i, 10) * 18}ms` }}
-        onMouseEnter={() => setActive(i)}
-        onMouseDown={e => e.preventDefault()}
-        onClick={() => pick(it, selected)}
-        role="option"
-        aria-selected={isActive}
-      >
-        <span className="prow-bar" />
-        <span className="prow-icon"><Icon name={it.icon} size={16} /></span>
-        <span className="prow-main">
-          <span className="prow-title">
-            {it.title}
-            <span className="prow-type">{it.type}</span>
-          </span>
-          <span className="prow-meta">
-            <em>{it.folder_name || 'Home'}</em>
-            {tags.length > 0 && <> · {tags.map(t => `#${t}`).join(' ')}</>}
-          </span>
-          {it.links.length > 0 && (
-            <span className="prow-links">
-              {it.links.map((l, li) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  className={`plink ${isActive && li === linkIdx ? 'on' : ''}`}
-                  tabIndex={-1}
-                  title={l.url}
-                  onMouseDown={e => e.preventDefault()}
-                  onClick={e => { e.stopPropagation(); pick(it, l) }}
-                >
-                  <Icon name="external" size={9} />
-                  <span className="pl">{l.label || hostOf(l.url)}</span>
-                  {l.tags[0] && l.tags[0].toLowerCase() !== (l.label || '').toLowerCase() && <span className="pt">{l.tags[0]}</span>}
-                </button>
-              ))}
-            </span>
-          )}
-        </span>
-        <span className="prow-enter"><Icon name="enter" size={14} /></span>
-      </div>
-    )
-  }
-
-  const showPanel = open && (focused || closing) && (searching || recentEntries.length > 0)
-
-  return (
-    <div className="palette-wrap">
-      <div
-        className={`palette ${focused ? 'focused' : ''}`}
-        onClick={() => { setOpen(true); setFocused(true); localRef.current?.focus() }}
-      >
-        <span className="lead"><Icon name="search" size={19} /></span>
-        <input
-          ref={bindRef}
-          value={q}
-          autoFocus={autoFocus}
-          onChange={e => { setQ(e.target.value); setOpen(true) }}
-          onFocus={() => { setFocused(true); setOpen(true) }}
-          onBlur={() => setTimeout(() => { setFocused(false); setOpen(false) }, 120)}
-          onKeyDown={onKey}
-          placeholder="Search"
-          aria-label="Search apps and links"
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-        />
-        {q ? (
-          <button className="kbd clear" onClick={clear} aria-label="Clear"><Icon name="x" size={12} /></button>
-        ) : (
-          <span className="kbd">{isMac ? '⌘K' : 'Ctrl K'}</span>
-        )}
-      </div>
-
-      {showPanel && (
-        <>
-          <div style={{ position: 'fixed', inset: 0, zIndex: 10 }} onMouseDown={() => { close(); setFocused(false); localRef.current?.blur() }} />
-          <div
-            ref={panelRef}
-            className={`palette-panel ${closing ? 'closing' : ''}`}
-            role="listbox"
-            aria-label="Results"
-            onMouseDown={e => e.preventDefault()}
-            style={{ position: 'absolute', zIndex: 20 }}
-          >
-            {!searching && (frequent.length > 0 || recentList.length > 0) && (
-              <>
-                {frequent.length > 0 && <div className="pgroup-label">Most used <span>{frequent.length}</span></div>}
-                {frequent.map((e, i) => row(e.item, i))}
-                {recentList.length > 0 && <div className="pgroup-label">Recent <span>{recentList.length}</span></div>}
-                {recentList.map((e, i) => row(e.item, frequent.length + i))}
-              </>
-            )}
-
-            {searching && loading && (
-              <>
-                {[0, 1, 2].map(i => <div className="skel" key={i}><i /><b className={i === 2 ? 'short' : ''} /></div>)}
-              </>
-            )}
-
-            {searching && !loading && list.map((it, i) => row(it, i))}
-
-            {searching && !loading && list.length === 0 && (
-              <button className="prow create" onMouseDown={e => { e.preventDefault(); create() }}>
-                <span className="prow-icon"><Icon name="plus" size={16} /></span>
-                <span className="prow-main">
-                  <span className="prow-title">Add “{q.trim()}”</span>
-                </span>
-                <span className="prow-enter"><Icon name="enter" size={14} /></span>
-              </button>
-            )}
-          </div>
-        </>
-      )}
-      <div className={`keyhints ${focused ? 'show' : ''}`}>
-        <span><b>↑</b><b>↓</b> Items</span>
-        <span><b>←</b><b>→</b> Links</span>
-        <span><b>↵</b> Open</span>
-        <span><b>esc</b> Close</span>
-      </div>
-    </div>
-  )
-}
 
 function sortItems(a: Item, b: Item) {
   return Number(b.is_favorite) - Number(a.is_favorite) || a.title.localeCompare(b.title)
@@ -268,6 +15,35 @@ function cardSubtitle(item: Item) {
     return item.links.length > 1 ? `${host} · ${item.links.length} links` : host
   }
   return item.description || (item.type === 'app' ? 'App' : 'Link')
+}
+
+/** A deliberate confirmation for destructive actions. */
+export function ConfirmDialog({ title, body, confirmLabel = 'Delete', onConfirm, onCancel }: {
+  title: string
+  body?: string
+  confirmLabel?: string
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+  return createPortal(
+    <div className="overlay confirm-overlay" onMouseDown={onCancel} role="dialog" aria-modal="true" aria-label={title}>
+      <div className="confirm" onMouseDown={e => e.stopPropagation()}>
+        <span className="confirm-icon"><Icon name="trash" size={22} /></span>
+        <h3>{title}</h3>
+        {body && <p>{body}</p>}
+        <div className="confirm-actions">
+          <button className="btn ghost" onClick={onCancel}>Cancel</button>
+          <button className="btn danger-solid" onClick={onConfirm}>{confirmLabel}</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  )
 }
 
 export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, onPreview, onPreviewEnd, index = 0 }: {
@@ -284,6 +60,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
 }) {
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [askDelete, setAskDelete] = useState(false)
   const previewTimer = useRef<number | undefined>(undefined)
 
   // Desktop only: a short dwell before anything is fetched, so sweeping the
@@ -322,7 +99,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
     if (menuPos) { setMenuPos(null); return }
     const r = e.currentTarget.getBoundingClientRect()
     const width = 196
-    const height = 196
+    const height = 234
     let x = Math.min(r.right - width, window.innerWidth - width - 10)
     x = Math.max(10, x)
     let y = r.bottom + 6
@@ -339,10 +116,11 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
     >
       <button
         className="card-hit"
-        onClick={() => onDetail(item)}
+        onClick={() => onOpen(item)}
         onKeyDown={e => {
-          // Enter keeps the fast path: open the item, no extra click.
+          // Click and Enter open the item; Space keeps the Quick Look detail.
           if (e.key === 'Enter') { e.preventDefault(); onOpen(item) }
+          else if (e.key === ' ') { e.preventDefault(); onDetail(item) }
         }}
       >
         <span className="tile"><Icon name={item.icon} size={20} /></span>
@@ -373,22 +151,31 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
             style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, right: 'auto', width: 196 }}
           >
             <button onClick={() => { setMenuPos(null); onOpen(item) }}><Icon name="external" size={15} /> Open</button>
+            <button onClick={() => { setMenuPos(null); onDetail(item) }}><Icon name="eye" size={15} /> Details</button>
             <button onClick={() => { setMenuPos(null); onCopy(item) }}><Icon name="copy" size={15} /> Copy link</button>
             <button onClick={() => { setMenuPos(null); onEdit(item) }}><Icon name="edit" size={15} /> Edit</button>
             <button
               className="danger"
-              onClick={() => {
-                setMenuPos(null)
-                if (!confirm(`Delete ${item.title}?`)) return
-                setRemoving(true)
-                setTimeout(() => onDelete(item), 160)
-              }}
+              onClick={() => { setMenuPos(null); setAskDelete(true) }}
             >
               <Icon name="trash" size={15} /> Delete
             </button>
           </div>
         </>,
         document.body
+      )}
+
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${item.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(false)}
+          onConfirm={() => {
+            setAskDelete(false)
+            setRemoving(true)
+            window.setTimeout(() => onDelete(item), 160)
+          }}
+        />
       )}
     </article>
   )
@@ -406,6 +193,7 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
   onCopy: (it: Item) => void
 }) {
   const sheetRef = useRef<HTMLDivElement | null>(null)
+  const [askDelete, setAskDelete] = useState(false)
   useEffect(() => { sheetRef.current?.focus() }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -432,7 +220,7 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
           <button
             className="iconbtn danger-ink"
             aria-label="Delete"
-            onClick={() => { if (confirm(`Delete ${item.title}?`)) { onClose(); onDelete(item) } }}
+            onClick={() => setAskDelete(true)}
           >
             <Icon name="trash" size={16} />
           </button>
@@ -485,6 +273,14 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
           <button className="btn primary" onClick={() => { onClose(); onOpen(item) }}>Open</button>
         </div>
       </div>
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${item.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(false)}
+          onConfirm={() => { setAskDelete(false); onClose(); onDelete(item) }}
+        />
+      )}
     </div>,
     document.body
   )
@@ -849,6 +645,7 @@ export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
   const [addOpen, setAddOpen] = useState(false)
   const [adding, setAdding] = useState(false)
   const [linkErr, setLinkErr] = useState('')
+  const [askDelete, setAskDelete] = useState(false)
   const urlRef = useRef<HTMLInputElement | null>(null)
   const parse = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean)
 
@@ -996,15 +793,22 @@ export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
         </div>
 
         <div className="sheet-foot">
-          <button
-            className="btn danger"
-            onClick={async () => { if (confirm(`Delete ${item.title}?`)) { await api.remove(item.id); onDeleted(item.id) } }}
-          >
-            Delete
-          </button>
+          <button className="btn danger" onClick={() => setAskDelete(true)}>Delete</button>
           <button className="btn primary" onClick={save} disabled={busy}>{busy ? 'Saving' : 'Save'}</button>
         </div>
       </div>
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${item.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(false)}
+          onConfirm={async () => {
+            setAskDelete(false)
+            await api.remove(item.id)
+            onDeleted(item.id)
+          }}
+        />
+      )}
     </div>
   )
 }

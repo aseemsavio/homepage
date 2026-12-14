@@ -1,0 +1,513 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { api, linkDraft, type Item, type ItemLink, type RecentGroups, type SearchResponse } from './api'
+import { Icon } from './icons'
+import { ConfirmDialog, ItemDetail } from './components'
+
+type Props = {
+  recent: RecentGroups
+  inputRef: React.Ref<HTMLInputElement>
+  onOpen: (it: Item, link?: ItemLink) => void
+  onAdd: (q: string) => void
+  onEdit: (it: Item) => void
+  onDelete: (it: Item) => void
+  onToggleFav: (it: Item) => void
+  onCopy: (it: Item) => void
+  onActiveChange?: (active: boolean) => void
+}
+
+function pageList(page: number, pages: number): (number | 'gap')[] {
+  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1)
+  const out: (number | 'gap')[] = [1]
+  const start = Math.max(2, page - 1)
+  const end = Math.min(pages - 1, page + 1)
+  if (start > 2) out.push('gap')
+  for (let i = start; i <= end; i++) out.push(i)
+  if (end < pages - 1) out.push('gap')
+  out.push(pages)
+  return out
+}
+
+function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCopy, onMenu }: {
+  hit: { score: number; item: Item }
+  index: number
+  active: boolean
+  onOpen: (it: Item) => void
+  onActivate: (i: number) => void
+  onToggleFav: (it: Item) => void
+  onCopy: (it: Item) => void
+  onMenu: (e: React.MouseEvent<HTMLButtonElement>, it: Item) => void
+}) {
+  const it = hit.item
+  return (
+    <article
+      className={`result-card type-${it.type} ${active ? 'active' : ''}`}
+      data-index={index}
+      role="listitem"
+      style={{ animationDelay: `${Math.min(index, 12) * 18}ms` }}
+      onMouseEnter={() => onActivate(index)}
+    >
+      <button className="result-open" onClick={() => onOpen(it)} title={it.links[0]?.url || it.title}>
+        <span className="result-glyph"><Icon name={it.icon} size={18} /></span>
+        <span className="result-copy">
+          <span className="result-title">{it.title}</span>
+          <span className="result-line">
+            <span className="result-folder">{it.folder_name || 'Home'}</span>
+            {it.tags.slice(0, 3).map(t => <span key={t} className="result-tag">#{t}</span>)}
+          </span>
+        </span>
+      </button>
+      <div className="result-actions">
+        <button
+          className={`iconbtn star ${it.is_favorite ? 'on' : ''}`}
+          onClick={() => onToggleFav(it)}
+          aria-label={it.is_favorite ? 'Unfavorite' : 'Favorite'}
+          title={it.is_favorite ? 'Unfavorite' : 'Favorite'}
+        >
+          <Icon name="star" size={14} />
+        </button>
+        <button className="iconbtn" onClick={() => onCopy(it)} aria-label="Copy link" title="Copy link">
+          <Icon name="copy" size={14} />
+        </button>
+        <button className="iconbtn" onClick={e => onMenu(e, it)} aria-label="More actions" title="More actions">
+          <Icon name="more" size={15} />
+        </button>
+      </div>
+    </article>
+  )
+}
+
+export function SearchStage({
+  recent, inputRef, onOpen, onAdd, onEdit, onDelete, onToggleFav, onCopy, onActiveChange,
+}: Props) {
+  const [q, setQ] = useState('')
+  const [submitted, setSubmitted] = useState('')
+  const [page, setPage] = useState(1)
+  const [data, setData] = useState<SearchResponse | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [focused, setFocused] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [closing, setClosing] = useState(false)
+  const [active, setActive] = useState(-1)
+  const [detail, setDetail] = useState<Item | null>(null)
+  const [menu, setMenu] = useState<{ item: Item; x: number; y: number } | null>(null)
+  const [askDelete, setAskDelete] = useState<Item | null>(null)
+  const draft = useMemo(() => linkDraft(q), [q])
+
+  const localRef = useRef<HTMLInputElement | null>(null)
+  const stageRef = useRef<HTMLElement | null>(null)
+  const sheetRef = useRef<HTMLElement | null>(null)
+  const ctrlRef = useRef<AbortController | null>(null)
+  const closeTimer = useRef<number | undefined>(undefined)
+
+  const bindRef = (el: HTMLInputElement | null) => {
+    localRef.current = el
+    if (typeof inputRef === 'function') inputRef(el)
+    else if (inputRef) (inputRef as React.MutableRefObject<HTMLInputElement | null>).current = el
+  }
+
+  const run = useCallback((term: string, nextPage: number) => {
+    ctrlRef.current?.abort()
+    const ctrl = new AbortController()
+    ctrlRef.current = ctrl
+    setLoading(true)
+    setError('')
+    api.search(term, nextPage, ctrl.signal)
+      .then(r => {
+        if (ctrl.signal.aborted) return
+        setData(r)
+        setActive(-1)
+        setLoading(false)
+      })
+      .catch((e: any) => {
+        if (ctrl.signal.aborted) return
+        setError(e?.message || 'Search failed')
+        setLoading(false)
+      })
+  }, [])
+
+  useEffect(() => () => {
+    ctrlRef.current?.abort()
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
+  }, [])
+
+  useEffect(() => { onActiveChange?.(open) }, [open, onActiveChange])
+  useEffect(() => () => { onActiveChange?.(false) }, [onActiveChange])
+
+  useEffect(() => {
+    if (active < 0) return
+    const el = sheetRef.current?.querySelector<HTMLElement>(`.result-card[data-index="${active}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [active])
+
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    window.addEventListener('resize', close)
+    return () => window.removeEventListener('resize', close)
+  }, [menu])
+
+  const goPage = (p: number) => {
+    if (p < 1 || p === page || !submitted) return
+    setPage(p)
+    setData(null)
+    setActive(-1)
+    sheetRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+    run(submitted, p)
+  }
+
+  const closeSheet = useCallback(() => {
+    setOpen(false)
+    setClosing(true)
+    setActive(-1)
+    setMenu(null)
+    ctrlRef.current?.abort()
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
+    closeTimer.current = window.setTimeout(() => {
+      setClosing(false)
+      setSubmitted('')
+      setData(null)
+      setPage(1)
+      setQ('')
+      setLoading(false)
+      setError('')
+    }, 240)
+  }, [])
+
+  const searchTerm = (term: string) => {
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
+    setClosing(false)
+    setOpen(true)
+    setSubmitted(term)
+    setPage(1)
+    setData(null)
+    setActive(-1)
+    run(term, 1)
+  }
+
+  const startCreate = (url: string) => {
+    onAdd(url)
+    setQ('')
+    if (open || closing) closeSheet()
+  }
+
+  const submit = (e?: React.FormEvent) => {
+    e?.preventDefault()
+    const term = q.trim()
+    if (!term) return
+    if (draft) { startCreate(draft.url); return }
+    searchTerm(term)
+  }
+
+  const clear = () => {
+    if (open || closing) { closeSheet(); localRef.current?.focus(); return }
+    setQ('')
+    localRef.current?.focus()
+  }
+
+  const onInputKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      if (open) closeSheet()
+      else { setQ(''); localRef.current?.blur() }
+      return
+    }
+    if (e.key === 'ArrowDown' && open && data?.items.length) {
+      e.preventDefault()
+      setActive(a => Math.min(a + 1, data.items.length - 1))
+      return
+    }
+    if (e.key === 'ArrowUp' && open && data?.items.length) {
+      e.preventDefault()
+      setActive(a => Math.max(a - 1, -1))
+      return
+    }
+    if (e.key === 'Enter' && active >= 0 && data?.items[active]) {
+      e.preventDefault()
+      onOpen(data.items[active].item)
+    }
+  }
+
+  const toggleFav = (it: Item) => {
+    setData(d => d ? {
+      ...d,
+      items: d.items.map(h => h.item.id === it.id
+        ? { ...h, item: { ...h.item, is_favorite: !h.item.is_favorite } }
+        : h),
+    } : d)
+    onToggleFav(it)
+  }
+
+  const removeHit = (it: Item) => {
+    setData(d => d ? {
+      ...d,
+      total: Math.max(0, d.total - 1),
+      count: Math.max(0, d.count - 1),
+      items: d.items.filter(h => h.item.id !== it.id),
+    } : d)
+    onDelete(it)
+  }
+
+  const openMenu = (e: React.MouseEvent<HTMLButtonElement>, it: Item) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const width = 192
+    const height = 238
+    let x = Math.min(r.right - width, window.innerWidth - width - 12)
+    x = Math.max(12, x)
+    let y = r.bottom + 8
+    if (y + height > window.innerHeight - 12) y = Math.max(12, r.top - height - 8)
+    setMenu({ item: it, x, y })
+  }
+
+  const recentEntries = useMemo(
+    () => [...recent.frequent, ...recent.recent].slice(0, 5),
+    [recent],
+  )
+
+  const hits = data?.items ?? []
+  const total = data?.total ?? 0
+  const pageSize = data?.page_size ?? 50
+  const pages = Math.max(1, Math.ceil(total / pageSize))
+  const totalLabel = data?.total_capped ? `${total}+` : `${total}`
+  const scene = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const h of hits) counts[h.item.type] = (counts[h.item.type] || 0) + 1
+    return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'all'
+  }, [hits])
+
+  const onMove = (e: React.PointerEvent) => {
+    const el = stageRef.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    el.style.setProperty('--mx', `${e.clientX - r.left}px`)
+    el.style.setProperty('--my', `${e.clientY - r.top}px`)
+  }
+
+  const showSheet = open || closing
+  const showHead = loading || (data && total > 0)
+  const stale = open && submitted !== '' && q.trim().toLowerCase() !== submitted.toLowerCase()
+
+  return (
+    <main className={`stage ${open ? 'active' : ''} ${draft ? 'drafting' : ''}`} data-scene={scene} onPointerMove={onMove} ref={stageRef}>
+      <div className="stage-aurora" aria-hidden="true" />
+      <div className="stage-orb" aria-hidden="true" />
+
+      <div className="dock">
+        <form className={`search-field ${focused ? 'focused' : ''}`} onSubmit={submit} role="search">
+          <span className="lead"><Icon name="search" size={20} /></span>
+          <input
+            ref={bindRef}
+            value={q}
+            onChange={e => { setQ(e.target.value); setActive(-1) }}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onKeyDown={onInputKey}
+            placeholder="Search anything"
+            aria-label="Search apps and links"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+          />
+          {q && (
+            <button type="button" className="kbd clear" onClick={clear} aria-label="Clear search">
+              <Icon name="x" size={12} />
+            </button>
+          )}
+          <button
+            type="submit"
+            className="search-go"
+            disabled={!q.trim()}
+            aria-label={draft ? 'Create link' : 'Search'}
+            title={draft ? 'Create link' : 'Search'}
+          >
+            <Icon name={draft ? 'plus' : 'chevron'} size={18} />
+          </button>
+        </form>
+
+        {draft && (
+          <div className="dock-draft" aria-live="polite">
+            <button type="button" className="dock-draft-main" onClick={() => startCreate(draft.url)}>
+              <span className="dock-draft-icon"><Icon name="plus" size={15} /></span>
+              <span className="dock-draft-copy">
+                <span className="dock-draft-title">Create link</span>
+                <span className="dock-draft-url">{draft.host}</span>
+              </span>
+              <span className="dock-draft-key"><b>↵</b></span>
+            </button>
+            <button type="button" className="dock-draft-alt" onClick={() => searchTerm(q.trim())}>
+              Search instead
+            </button>
+          </div>
+        )}
+      </div>
+
+      {!open && !closing && !draft && recentEntries.length > 0 && (
+        <div className="idle-recent">
+          <div className="idle-recent-head">Jump back in</div>
+          <div className="idle-recent-row">
+            {recentEntries.map(e => (
+              <button key={e.item.id} className="recent-chip" onClick={() => onOpen(e.item)}>
+                <span className="ri"><Icon name={e.item.icon} size={13} /></span>
+                {e.item.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {showSheet && (
+        <section
+          className={`search-sheet ${closing ? 'closing' : ''}`}
+          ref={sheetRef}
+          aria-label="Search results"
+          aria-busy={loading}
+          aria-live="polite"
+        >
+          <div className="search-inner">
+            {showHead && (
+              <header className="search-head">
+                <div className="search-headline">
+                  <span className="search-sheet-title">
+                    {loading && !data ? 'Searching' : <>{totalLabel} {total === 1 ? 'result' : 'results'}</>}
+                  </span>
+                  {stale && <span className="search-stale">for “{submitted}”</span>}
+                </div>
+                <div className="search-headmeta">
+                  {!loading && pages > 1 && <span className="search-sheet-page">{page} / {pages}</span>}
+                </div>
+              </header>
+            )}
+
+            {error && !loading ? (
+              <div className="search-empty">
+                <span className="empty-orb danger"><Icon name="zap" size={24} /></span>
+                <h3>Search failed</h3>
+                <p>{error}</p>
+                <button className="btn ghost" onClick={() => submit()}>Try again</button>
+              </div>
+            ) : loading && !data ? (
+              <div className="result-grid" aria-hidden="true">
+                {[0, 1, 2, 3, 4, 5].map(i => (
+                  <div className="result-skel" key={i}>
+                    <i /><span><b /><b /></span>
+                  </div>
+                ))}
+              </div>
+            ) : hits.length === 0 && data ? (
+              <div className="search-empty">
+                <span className="empty-orb"><Icon name="search" size={24} /></span>
+                <h3>Nothing for “{submitted}”</h3>
+                <button className="btn primary" onClick={() => onAdd(submitted)}>
+                  <Icon name="plus" size={15} /> Add link
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="result-grid" role="list">
+                  {hits.map((hit, i) => (
+                    <ResultCard
+                      key={hit.item.id}
+                      hit={hit}
+                      index={i}
+                      active={i === active}
+                      onOpen={onOpen}
+                      onActivate={setActive}
+                      onToggleFav={toggleFav}
+                      onCopy={onCopy}
+                      onMenu={openMenu}
+                    />
+                  ))}
+                </div>
+                {pages > 1 && (
+                  <nav className="search-pager" aria-label="Search result pages">
+                    <button
+                      className="search-pager-btn"
+                      disabled={page === 1}
+                      onClick={() => goPage(page - 1)}
+                      aria-label="Previous page"
+                    >
+                      <Icon name="chevronleft" size={15} />
+                    </button>
+                    {pageList(page, pages).map((p, i) =>
+                      p === 'gap' ? (
+                        <span className="search-pager-gap" key={`g${i}`}>…</span>
+                      ) : (
+                        <button
+                          key={p}
+                          className="search-pager-btn"
+                          aria-current={p === page ? 'page' : undefined}
+                          onClick={() => goPage(p)}
+                        >
+                          {p}
+                        </button>
+                      ),
+                    )}
+                    <button
+                      className="search-pager-btn"
+                      disabled={page === pages}
+                      onClick={() => goPage(page + 1)}
+                      aria-label="Next page"
+                    >
+                      <Icon name="chevron" size={15} />
+                    </button>
+                  </nav>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
+      {menu && createPortal(
+        <>
+          <div className="menu-backdrop" onClick={() => setMenu(null)} />
+          <div
+            className="menu result-menu"
+            style={{ position: 'fixed', left: menu.x, top: menu.y, right: 'auto', width: 192 }}
+            role="menu"
+          >
+            <button onClick={() => { setMenu(null); onOpen(menu.item) }}>
+              <Icon name="external" size={15} /> Open
+            </button>
+            <button onClick={() => { setMenu(null); onCopy(menu.item) }}>
+              <Icon name="copy" size={15} /> Copy link
+            </button>
+            <button onClick={() => { setMenu(null); setDetail(menu.item) }}>
+              <Icon name="eye" size={15} /> Details
+            </button>
+            <button onClick={() => { setMenu(null); onEdit(menu.item) }}>
+              <Icon name="edit" size={15} /> Edit
+            </button>
+            <button className="danger" onClick={() => { setMenu(null); setAskDelete(menu.item) }}>
+              <Icon name="trash" size={15} /> Delete
+            </button>
+          </div>
+        </>,
+        document.body
+      )}
+
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${askDelete.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(null)}
+          onConfirm={() => { const it = askDelete; setAskDelete(null); removeHit(it) }}
+        />
+      )}
+
+      {detail && (
+        <ItemDetail
+          item={detail}
+          onClose={() => setDetail(null)}
+          onOpen={(it) => { setDetail(null); onOpen(it) }}
+          onOpenLink={(it, link) => { setDetail(null); onOpen(it, link) }}
+          onEdit={(it) => { setDetail(null); onEdit(it) }}
+          onDelete={(it) => { setDetail(null); removeHit(it) }}
+          onToggleFav={toggleFav}
+          onCopy={onCopy}
+        />
+      )}
+    </main>
+  )
+}
