@@ -50,11 +50,13 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   // default: first folder rendered on the current page/tab is open.
   const [folderOpen, setFolderOpen] = useState<Record<string, boolean>>({})
   const pageRef = useRef<HTMLElement | null>(null)
+  const originRef = useRef<HTMLElement | null>(null)
   const lastFocus = useRef<HTMLElement | null>(null)
   // Return focus to the card that opened the sheet, so Escape does not drop the
   // keyboard user back at the top of the page.
   const openDetail = (it: Item) => {
-    lastFocus.current = document.activeElement as HTMLElement | null
+    const a = document.activeElement as HTMLElement | null
+    lastFocus.current = (a && a !== document.body ? a : originRef.current) || null
     setDetail(it)
   }
   const closeDetail = () => {
@@ -68,70 +70,97 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   // Keyboard grid navigation across folder heads and cards. Geometry-based, so
   // it follows the responsive column count and works across folder boundaries
   // (and onto a collapsed folder's head, which Enter or Space then expands).
-  const onNavKey = (e: React.KeyboardEvent<HTMLElement>) => {
-    const dir = e.key
-    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(dir)) return
-    const target = e.target as HTMLElement
-    const from = (target.closest?.('.card-hit, .folder-head') as HTMLElement | null) || null
-    const root = pageRef.current
-    if (!from || !root) return
-    const all = Array.from(root.querySelectorAll<HTMLElement>('.folder-head, .card-hit')).filter(el => {
-      if (el.getClientRects().length === 0) return false
-      return getComputedStyle(el).visibility !== 'hidden'
-    })
-    if (all.length < 2) return
-    const idx = all.indexOf(from)
-    if (idx < 0) return
-    let next: HTMLElement | undefined
-    if (dir === 'Home') {
-      next = all[0]
-    } else if (dir === 'End') {
-      next = all[all.length - 1]
-    } else {
-      const cur = from.getBoundingClientRect()
-      const ccx = cur.left + cur.width / 2
-      const ccy = cur.top + cur.height / 2
-      let best: HTMLElement | undefined
-      let bestScore: [number, number] | null = null
-      for (const el of all) {
-        if (el === from) continue
-        const r = el.getBoundingClientRect()
-        const dx = r.left + r.width / 2 - ccx
-        const dy = r.top + r.height / 2 - ccy
-        let primary: number
-        let orth: number
-        if (dir === 'ArrowDown') {
-          if (r.top < cur.bottom - 4) continue
-          primary = Math.max(0, r.top - cur.bottom)
-          orth = Math.abs(dx)
-        } else if (dir === 'ArrowUp') {
-          if (r.bottom > cur.top + 4) continue
-          primary = Math.max(0, cur.top - r.bottom)
-          orth = Math.abs(dx)
-        } else if (dir === 'ArrowRight') {
-          if (r.left < cur.right - 4) continue
-          primary = Math.max(0, r.left - cur.right)
-          orth = Math.abs(dy)
-        } else {
-          if (r.right > cur.left + 4) continue
-          primary = Math.max(0, cur.left - r.right)
-          orth = Math.abs(dy)
-        }
-        if (!bestScore || primary < bestScore[0] || (primary === bestScore[0] && orth < bestScore[1])) {
-          bestScore = [primary, orth]
-          best = el
-        }
-      }
-      // Left/Right at the end of a row continue in DOM order (next row, next folder).
-      if (!best && dir === 'ArrowRight' && idx + 1 < all.length) best = all[idx + 1]
-      if (!best && dir === 'ArrowLeft' && idx > 0) best = all[idx - 1]
-      next = best
+  //
+  // Safari does not focus a button when you click it, so listening on the grid
+  // element would never fire there. The listener lives on window, and the
+  // element the pointer touched is remembered as the starting point.
+  useEffect(() => {
+    const gridEls = () =>
+      Array.from(pageRef.current?.querySelectorAll<HTMLElement>('.folder-head, .card-hit') ?? [])
+        .filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')
+
+    const onPointerDown = (e: PointerEvent) => {
+      const el = (e.target as HTMLElement | null)?.closest?.('.card-hit, .folder-head') as HTMLElement | null
+      if (el && pageRef.current?.contains(el)) originRef.current = el
     }
-    if (!next) return
-    e.preventDefault()
-    next.focus()
-    next.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const dir = e.key
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(dir)) return
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      const t = e.target as HTMLElement | null
+      if (t?.closest?.('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return
+      const root = pageRef.current
+      if (!root) return
+      const active = document.activeElement as HTMLElement | null
+      const focused = (active?.closest?.('.card-hit, .folder-head') as HTMLElement | null) || null
+      const origin = originRef.current && root.contains(originRef.current) ? originRef.current : null
+      const from = focused || origin
+      // Until the user touches the grid, arrow keys keep scrolling the page.
+      if (!from) return
+      const all = gridEls()
+      if (all.length < 2) return
+      const idx = all.indexOf(from)
+      if (idx < 0) return
+      let next: HTMLElement | undefined
+      if (dir === 'Home') {
+        next = all[0]
+      } else if (dir === 'End') {
+        next = all[all.length - 1]
+      } else {
+        const cur = from.getBoundingClientRect()
+        const ccx = cur.left + cur.width / 2
+        const ccy = cur.top + cur.height / 2
+        let best: HTMLElement | undefined
+        let bestScore: [number, number] | null = null
+        for (const el of all) {
+          if (el === from) continue
+          const r = el.getBoundingClientRect()
+          const dx = r.left + r.width / 2 - ccx
+          const dy = r.top + r.height / 2 - ccy
+          let primary: number
+          let orth: number
+          if (dir === 'ArrowDown') {
+            if (r.top < cur.bottom - 4) continue
+            primary = Math.max(0, r.top - cur.bottom)
+            orth = Math.abs(dx)
+          } else if (dir === 'ArrowUp') {
+            if (r.bottom > cur.top + 4) continue
+            primary = Math.max(0, cur.top - r.bottom)
+            orth = Math.abs(dx)
+          } else if (dir === 'ArrowRight') {
+            if (r.left < cur.right - 4) continue
+            primary = Math.max(0, r.left - cur.right)
+            orth = Math.abs(dy)
+          } else {
+            if (r.right > cur.left + 4) continue
+            primary = Math.max(0, cur.left - r.right)
+            orth = Math.abs(dy)
+          }
+          if (!bestScore || primary < bestScore[0] || (primary === bestScore[0] && orth < bestScore[1])) {
+            bestScore = [primary, orth]
+            best = el
+          }
+        }
+        // Left/Right at the end of a row continue in DOM order (next row, next folder).
+        if (!best && dir === 'ArrowRight' && idx + 1 < all.length) best = all[idx + 1]
+        if (!best && dir === 'ArrowLeft' && idx > 0) best = all[idx - 1]
+        next = best
+      }
+      if (!next) return
+      e.preventDefault()
+      next.focus()
+      originRef.current = next
+      next.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [])
 
   const allApps = useMemo(() => items.filter(i => i.type === 'app'), [items])
   const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
@@ -159,7 +188,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   }
 
   return (
-    <main className="page" ref={pageRef} onKeyDown={onNavKey}>
+    <main className="page" ref={pageRef}>
       <div className="lib-head">
         <h1 className="lib-title">Library</h1>
         <div className="lib-tools">
