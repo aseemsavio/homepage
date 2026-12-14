@@ -38,6 +38,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [items, setItems] = useState<Item[]>([])
+  const [itemsLoaded, setItemsLoaded] = useState(false)
   const [recent, setRecent] = useState<RecentGroups>({ frequent: [], recent: [], count: 0 })
   const [err, setErr] = useState('')
   const [addOpen, setAddOpen] = useState(false)
@@ -47,6 +48,7 @@ export default function App() {
   const [toastOut, setToastOut] = useState(false)
   const [menu, setMenu] = useState(false)
   const [paletteActive, setPaletteActive] = useState(false)
+  const [version, setVersion] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const toastTimer = useRef<number | undefined>(undefined)
 
@@ -59,30 +61,58 @@ export default function App() {
     }, 2100)
   }
 
-  const load = useCallback(async () => {
+  const loadItems = useCallback(async () => {
     try {
-      const [it, rec] = await Promise.all([api.items(), api.recent()])
+      const it = await api.items()
       setItems(it.items)
-      setRecent(rec)
-    } catch (e: any) { if (e.status !== 401) setErr(e.message) }
+    } catch (e: any) {
+      if (e.status !== 401) setErr(e.message)
+    } finally {
+      setItemsLoaded(true)
+    }
   }, [])
+
+  const loadRecent = useCallback(async () => {
+    try {
+      const rec = await api.recent()
+      setRecent(rec)
+    } catch (e: any) {
+      if (e.status !== 401) setErr(e.message)
+    }
+  }, [])
+
+  const load = useCallback(async () => {
+    await Promise.all([loadItems(), loadRecent()])
+  }, [loadItems, loadRecent])
 
   useEffect(() => {
     (async () => {
+      let signedIn = false
       try {
         const m = await api.me()
         setUser(m.user)
         if (!m.user.impersonating) localStorage.removeItem('imp_email')
-        await load()
+        signedIn = true
+        await loadRecent()
       } catch (e: any) {
         if (e.status !== 401) setErr(e.message)
       } finally { setAuthLoading(false) }
+      // The palette searches server-side and only needs recents, so the whole
+      // library payload no longer blocks the first paint.
+      if (signedIn) loadItems()
     })()
-  }, [load])
+  }, [loadRecent, loadItems])
 
   useEffect(() => {
     document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'linq'
   }, [path])
+
+  useEffect(() => {
+    if (!user) return
+    let live = true
+    api.version().then(r => { if (live) setVersion(r.version) }).catch(() => {})
+    return () => { live = false }
+  }, [user])
 
   useEffect(() => {
     if (user && path.startsWith('/admin') && !user.can_impersonate) go('/')
@@ -244,6 +274,17 @@ export default function App() {
                 <button onClick={() => { window.location.href = '/auth/logout' }}>
                   <Icon name="logout" size={15} /> Sign out
                 </button>
+                <a
+                  className="menu-foot"
+                  href="https://github.com/aseemsavio/linq"
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => setMenu(false)}
+                >
+                  <Icon name="github" size={14} />
+                  <span>{version ? `linq v${version}` : 'linq'}</span>
+                  <Icon name="external" size={11} />
+                </a>
               </div>
             </>
           )}
@@ -265,6 +306,8 @@ export default function App() {
       ) : onLibrary ? (
         <Library
           items={items}
+          loading={!itemsLoaded}
+          version={version}
           onOpen={openItem}
           onEdit={setEditItem}
           onDelete={doDelete}

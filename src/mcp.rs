@@ -92,7 +92,7 @@ pub async fn handle_mcp(
             let result = json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "linq", "version": env!("CARGO_PKG_VERSION")}
+                "serverInfo": {"name": "linq", "version": crate::metrics::version()}
             });
             (
                 StatusCode::OK,

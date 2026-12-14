@@ -9,6 +9,7 @@ Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
 GET    /api/me                                   # current/effective user, impersonation state
 GET    /api/users?q=                             # admin only (403 otherwise)
 GET    /api/items?folder=&type=app|link&tag=&favorite=
+GET    /api/version                               # running build: {version, repo, git_sha?}
 GET    /api/items/{id}
 POST   /api/items          {title, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, links?: [{url,label?,icon?,tags?}], url?}
 POST   /api/items/quick    {url, title?, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, link_label?, link_icon?, link_tags?}
@@ -22,6 +23,8 @@ GET    /api/recent                       # UI only: 3 most used + 2 last used it
 POST   /api/recent                       {item_id, link_id}
 GET    /api/search?q=                    # typo-tolerant, all fields
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
+POST   /api/items/{id}/links/{link_id}/preview   # fetch + cache the OpenGraph thumbnail (hover on a card, desktop)
+GET    /api/items/{id}/links/{link_id}/preview   # cached thumbnail bytes, served by linq (404 when none)
 GET    /api/stats
 GET    /api/healthz
 ```
@@ -46,6 +49,26 @@ exposed to MCP.
 Discovery: `/.well-known/oauth-protected-resource` (advertises the bridge as authorization server),
 `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`.
 Bridge registration/consent/token flow: see [AUTH.md](AUTH.md).
+
+### Hosted clients and pre-registered clients
+
+Supported out of the box: Claude (fixed exact callback), plus any client that
+can use a loopback or custom-scheme redirect via dynamic registration (Cursor,
+OpenCode, VS Code). Gemini asks for a client id and secret instead, because its
+callback embeds the user's own Google account id, so register the exact URI it
+shows:
+
+```bash
+linq oauth-client add --name Gemini \
+  --redirect-uri "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<yours>"
+```
+
+Run it where the app can reach the database (`docker compose exec app /linq
+oauth-client add ...` or `kubectl exec deploy/linq -- /linq oauth-client add ...`).
+It prints `client_id` and `client_secret` once and stores only the secret hash.
+There is no HTTP endpoint or web UI for this, and no rebuild is needed. Full
+detail, revoking a client, and the exact redirect allowlist rules live in
+[AUTH.md](AUTH.md#supported-hosted-clients).
 
 ## Ops endpoints
 

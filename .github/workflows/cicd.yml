@@ -58,8 +58,40 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Tags are needed to compute the release version this image will carry.
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: docker/setup-buildx-action@v3
+
+      # Keep in sync with the publish job. The version is baked into the binary
+      # so the UI and /metrics report the image tag instead of the crate version.
+      - name: Compute version
+        id: v
+        if: github.event_name != 'pull_request'
+        env:
+          BUMP: ${{ github.event.inputs.bump || 'patch' }}
+        run: |
+          set -euo pipefail
+          at_head="$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
+          if [ -n "${at_head}" ]; then
+            echo "version=${at_head#v}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)"
+          if [ -z "${latest}" ]; then
+            version="0.0.1"
+          else
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            case "${BUMP}" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              *) patch=$((patch + 1)) ;;
+            esac
+            version="${major}.${minor}.${patch}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -82,6 +114,8 @@ jobs:
           tags: linq:${{ matrix.arch }}
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          build-args: |
+            VERSION=${{ steps.v.outputs.version || 'dev' }}
           labels: |
             org.opencontainers.image.title=linq
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}

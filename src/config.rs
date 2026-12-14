@@ -34,6 +34,9 @@ pub struct Config {
     pub metrics_token: Option<String>,
     pub app_env: String,
     pub otel_enabled: bool,
+    /// Allow OpenGraph previews to reach loopback/RFC1918/link-local targets so
+    /// LAN links can have thumbnails. Off by default: this is SSRF surface.
+    pub preview_allow_private: bool,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -103,6 +106,7 @@ impl Config {
             otel_enabled: env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false),
+            preview_allow_private: parse_bool("PREVIEW_ALLOW_PRIVATE", false),
         }
     }
     pub fn is_production(&self) -> bool {
@@ -213,6 +217,7 @@ mod tests {
             metrics_token: None,
             app_env: "development".into(),
             otel_enabled: false,
+            preview_allow_private: false,
         }
     }
     #[test]

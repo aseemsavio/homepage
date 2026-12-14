@@ -3,6 +3,37 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version injected by the release pipeline (`--build-arg VERSION=<image tag>`).
+/// Falls back to the crate version for a plain local build. Empty means "unset".
+pub const BUILD_VERSION: &str = match option_env!("LINQ_VERSION") {
+    Some(v) => v,
+    None => "",
+};
+const FALLBACK_VERSION: &str = if BUILD_VERSION.is_empty() {
+    VERSION
+} else {
+    BUILD_VERSION
+};
+
+/// Version reported by the UI, `/metrics` and MCP.
+///
+/// Order of precedence: a runtime `LINQ_VERSION` (set by a chart or compose to
+/// the deployed image tag), then the value baked in by the release build, then
+/// the crate version. The image tag is the truth for a deployment, so the UI
+/// stops claiming the stale crate version.
+pub fn version() -> &'static str {
+    static OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let v = OVERRIDE.get_or_init(|| {
+        std::env::var("LINQ_VERSION")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    v.as_deref().unwrap_or(FALLBACK_VERSION)
+}
+/// Optional build stamp. Set LINQ_GIT_SHA in the build to tell a `main` deploy
+/// from a tagged release; absent otherwise.
+pub const GIT_SHA: Option<&str> = option_env!("LINQ_GIT_SHA");
 pub type HistogramMap = HashMap<String, (Vec<u64>, f64, u64)>;
 
 #[derive(Debug, Default)]
@@ -34,6 +65,20 @@ impl Metrics {
     pub fn inc1(&self, name: &str) {
         self.inc(name, &[]);
     }
+    /// Liveness/readiness/scrape traffic. Counted separately so probes cannot
+    /// drown real request volume in `http_requests_total`.
+    pub fn observe_probe(&self, route: &str) {
+        self.inc("http_probe_requests_total", &[("route", route)]);
+    }
+    /// Per-route error counter so a 5xx rate is one series away, no status=~"5.."
+    /// join against the request counter. Labels stay route-only.
+    pub fn observe_http_error(&self, method: &str, route: &str, status: u16) {
+        let class = if status >= 500 { "5xx" } else { "4xx" };
+        self.inc(
+            "http_request_errors_total",
+            &[("method", method), ("route", route), ("class", class)],
+        );
+    }
     pub fn observe_http(&self, method: &str, route: &str, status: u16, secs: f64) {
         self.inc(
             "http_requests_total",
@@ -59,7 +104,7 @@ impl Metrics {
     }
     pub fn render(&self, pool_idle: usize, pool_size: u32) -> String {
         let mut out = String::new();
-        out.push_str(&format!("# HELP linq_build_info linq build information\n# TYPE linq_build_info gauge\nlinq_build_info{{version=\"{}\"}} 1\n", esc(VERSION)));
+        out.push_str(&format!("# HELP linq_build_info linq build information\n# TYPE linq_build_info gauge\nlinq_build_info{{version=\"{}\"}} 1\n", esc(version())));
         // process metrics (best effort on Linux; zeros elsewhere)
         let (rss, cpu_secs) = process_stats();
         out.push_str(&format!("# HELP process_resident_memory_bytes Resident memory\n# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes {}\n", rss));
@@ -76,12 +121,15 @@ impl Metrics {
             // TYPE lines for known families
             for fam in [
                 "http_requests_total",
+                "http_request_errors_total",
+                "http_probe_requests_total",
                 "auth_failures_total",
                 "mcp_tool_calls_total",
                 "items_created_total",
                 "items_deleted_total",
                 "searches_total",
                 "recent_records_total",
+                "previews_total",
             ] {
                 out.push_str(&format!("# TYPE {} counter\n", fam));
             }
@@ -137,6 +185,7 @@ fn custom_series() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         ("items_deleted_total", vec![]),
         ("searches_total", vec![]),
         ("recent_records_total", vec![]),
+        ("http_request_errors_total", vec![("class", "5xx")]),
     ]
 }
 
@@ -213,6 +262,10 @@ mod tests {
         assert_eq!(route_label("/", None), "/");
     }
     #[test]
+    fn version_is_non_empty() {
+        assert!(!version().is_empty());
+    }
+    #[test]
     fn render_contains_shape() {
         let m = Metrics::new();
         m.observe_http("GET", "/healthz", 200, 0.001);
@@ -224,5 +277,20 @@ mod tests {
         assert!(s.contains("linq_build_info"));
         assert!(s.contains("items_created_total 1"));
         assert!(s.contains("searches_total 0"));
+    }
+    #[test]
+    fn probes_and_errors_have_their_own_series() {
+        let m = Metrics::new();
+        m.observe_probe("/readyz");
+        m.observe_http_error("GET", "/api/items", 500);
+        m.observe_http_error("GET", "/api/items", 404);
+        let s = m.render(0, 10);
+        assert!(s.contains("http_probe_requests_total{route=\"/readyz\"} 1"));
+        assert!(s.contains(
+            "http_request_errors_total{method=\"GET\",route=\"/api/items\",class=\"5xx\"} 1"
+        ));
+        assert!(s.contains(
+            "http_request_errors_total{method=\"GET\",route=\"/api/items\",class=\"4xx\"} 1"
+        ));
     }
 }

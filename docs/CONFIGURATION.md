@@ -44,12 +44,18 @@ Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
 | Variable | Default | Purpose |
 |---|---|---|
 | `OAUTH_ALLOWED_REDIRECT_ORIGINS` | *(none)* | Comma-separated extra redirect origins (e.g. `https://cursor.example.com`) allowed at dynamic registration. Loopback and custom schemes are always allowed, as is Claude's fixed callback `https://claude.ai/api/mcp/auth_callback`; other public redirects are rejected |
+| `PREVIEW_ALLOW_PRIVATE` | `false` | Allow OpenGraph thumbnail fetches to reach loopback, RFC1918, link-local and cloud metadata addresses, so LAN links can have previews. Leave off on an internet-facing instance: previews fetch user-supplied URLs server-side |
+
+Hosted clients with a per-account callback (Gemini) do not need an env var:
+register the exact URI once with `linq oauth-client add` (see
+[AUTH.md](AUTH.md#supported-hosted-clients)).
 
 ## Observability
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `LOG_FORMAT` | `json` | `json` for production, `pretty` for local terminals |
+| `LINQ_VERSION` | derived at build time | Version shown in the UI, `/metrics` (`linq_build_info`), MCP `serverInfo` and logs. The image bakes it in from the repo tag (`git describe`, so a build of tag `v0.0.4` reports `0.0.4`); the release pipeline passes `--build-arg VERSION=<next tag>` because it tags after building. Set it at runtime only to override, e.g. `LINQ_VERSION={{ .Values.image.tag }}` |
 | `LOG_LEVEL` (or `RUST_LOG`) | `info` | tracing filter, e.g. `info,linq=debug` |
 | `METRICS_TOKEN` | *(none)* | If set, `/metrics` requires `Authorization: Bearer <token>`. If unset, `/metrics` is open: protect it at your proxy or scrape from a private network |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(none)* | Set to enable OTLP export (e.g. `http://collector:4318`). Unset = exporters disabled, logs still carry trace ids |

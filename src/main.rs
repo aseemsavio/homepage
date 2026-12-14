@@ -6,6 +6,7 @@ mod mcp;
 mod metrics;
 mod models;
 mod observability;
+mod preview;
 
 use axum::{
     extract::{MatchedPath, Query, Request, State},
@@ -17,6 +18,7 @@ use axum::{
 };
 use rust_embed::RustEmbed;
 use std::collections::HashMap;
+use tower_http::compression::CompressionLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing::Instrument;
@@ -896,7 +898,8 @@ async fn h_oauth_register(
                 Json(serde_json::json!({
                     "error": "invalid_redirect_uri",
                     "error_description": format!(
-                        "redirect_uri not allowed: {u}; loopback, custom schemes, https://claude.ai/api/mcp/auth_callback and OAUTH_ALLOWED_REDIRECT_ORIGINS are accepted"
+                        "redirect_uri not allowed: {u}; accepted: loopback (127.0.0.1, localhost, [::1]), https://localhost, custom schemes, exact hosted callbacks ({}), and origins in OAUTH_ALLOWED_REDIRECT_ORIGINS. For a hosted client with a fixed per-account callback, pre-register it with: linq oauth-client add --name <client> --redirect-uri {u}",
+                        BUILTIN_REDIRECT_URIS.join(", ")
                     )
                 })),
             )
@@ -972,6 +975,11 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 
 /// Fixed OAuth callbacks of hosted MCP clients that are trusted by default.
 /// Exact match only: no other host, port, path or query is covered.
+///
+/// Gemini is intentionally absent: its callback embeds the user's own Google
+/// account id (`https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-...`),
+/// so there is no single fixed URI to pin. Register the exact URI it shows with
+/// `linq oauth-client add --name Gemini --redirect-uri <uri>` instead.
 pub const BUILTIN_REDIRECT_URIS: &[&str] = &["https://claude.ai/api/mcp/auth_callback"];
 
 /// Redirect allowlist for dynamic client registration.
@@ -1902,7 +1910,7 @@ async fn observability_middleware(
         otel_span = Some(s);
     }
     let span = tracing::info_span!("http.request",
-        service = "linq", version = metrics::VERSION,
+        service = "linq", version = metrics::version(),
         request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
         http.method = %method, http.route = "", http.status_code = tracing::field::Empty,
         latency_ms = tracing::field::Empty);
@@ -1919,9 +1927,21 @@ async fn observability_middleware(
     span.record("http.route", tracing::field::display(&route));
     span.record("http.status_code", status.as_u16());
     span.record("latency_ms", elapsed.as_millis() as u64);
-    state
-        .metrics
-        .observe_http(&method, &route, status.as_u16(), elapsed.as_secs_f64());
+    // Probes and scrapes are counted on their own series so they cannot drown
+    // real traffic in http_requests_total or skew the latency histogram.
+    let is_probe = matches!(route.as_str(), "/healthz" | "/readyz" | "/metrics");
+    if is_probe {
+        state.metrics.observe_probe(&route);
+    } else {
+        state
+            .metrics
+            .observe_http(&method, &route, status.as_u16(), elapsed.as_secs_f64());
+    }
+    if status.as_u16() >= 400 {
+        state
+            .metrics
+            .observe_http_error(&method, &route, status.as_u16());
+    }
     if let Some(mut s) = otel_span.take() {
         use opentelemetry::trace::Span as _;
         s.set_attribute(opentelemetry::KeyValue::new("http.route", route.clone()));
@@ -1935,9 +1955,20 @@ async fn observability_middleware(
         ));
         s.end();
     }
-    tracing::info!(method = %method, route = %route, status = status.as_u16(), latency_ms = elapsed.as_millis() as u64,
-        request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
-        service = "linq", version = metrics::VERSION, "request completed");
+    // No per-request INFO line: volume, latency and status live in the metrics
+    // above. Only lines that need a human keep request/trace correlation.
+    let latency_ms = elapsed.as_millis() as u64;
+    if status.is_server_error() {
+        tracing::error!(
+            method = %method, route = %route, status = status.as_u16(), latency_ms,
+            request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
+            service = "linq", version = metrics::version(), "request failed");
+    } else if status.is_client_error() {
+        tracing::warn!(
+            method = %method, route = %route, status = status.as_u16(), latency_ms,
+            request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
+            service = "linq", version = metrics::version(), "request rejected");
+    }
     let mut resp = resp;
     if let Ok(v) = HeaderValue::from_str(&request_id) {
         resp.headers_mut().insert("X-Request-Id", v);
@@ -2036,10 +2067,112 @@ async fn wait_for_signal() {
 }
 
 // ---------------- main ----------------
+const OAUTH_CLIENT_USAGE: &str = "usage: linq oauth-client add --name <client> --redirect-uri <uri> [--redirect-uri <uri>] [--scope <scopes>]
+
+Registers a confidential OAuth client for a hosted MCP client whose callback
+cannot be registered dynamically (for example Gemini, whose callback contains
+your own Google account id). Prints the client id and the client secret once;
+only a hash of the secret is stored. Uses DATABASE_URL and applies pending
+migrations, exactly like a normal start.";
+
+/// Admin/operator CLI: pre-register a confidential client without a rebuild.
+/// The secret is printed exactly once and never logged or stored in plain text.
+async fn oauth_client_cli(args: &[String]) -> i32 {
+    if args.first().map(|s| s.as_str()) != Some("add") {
+        eprintln!("{}", OAUTH_CLIENT_USAGE);
+        return 2;
+    }
+    let mut name: Option<String> = None;
+    let mut scope = "openid profile email".to_string();
+    let mut uris: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" => {
+                name = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--redirect-uri" => {
+                if let Some(v) = args.get(i + 1) {
+                    uris.push(v.trim().to_string());
+                }
+                i += 2;
+            }
+            "--scope" => {
+                if let Some(v) = args.get(i + 1) {
+                    scope = v.trim().to_string();
+                }
+                i += 2;
+            }
+            other => {
+                eprintln!("unknown argument: {other}\n\n{}", OAUTH_CLIENT_USAGE);
+                return 2;
+            }
+        }
+    }
+    if uris.is_empty() {
+        eprintln!(
+            "at least one --redirect-uri is required\n\n{}",
+            OAUTH_CLIENT_USAGE
+        );
+        return 2;
+    }
+    for u in &uris {
+        let ok = url::Url::parse(u)
+            .map(|p| {
+                !p.scheme().is_empty()
+                    && (p.host_str().is_some()
+                        || !matches!(p.scheme(), "http" | "https")
+                        || u.starts_with("https://localhost"))
+            })
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("invalid redirect uri: {u}");
+            return 2;
+        }
+    }
+    let cfg = Config::from_env();
+    let pool = match db::init_pool(&cfg.database_url, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("database error: {}", e);
+            return 1;
+        }
+    };
+    let client_id = uuid::Uuid::new_v4().to_string();
+    let secret = rand_str(48);
+    let hash = sha256_hex(&secret);
+    let r = sqlx::query("INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, response_types, scope) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        .bind(&client_id)
+        .bind(&hash)
+        .bind(name.as_deref())
+        .bind(&uris)
+        .bind(vec!["authorization_code".to_string(), "refresh_token".to_string()])
+        .bind(vec!["code".to_string()])
+        .bind(&scope)
+        .execute(&pool)
+        .await;
+    if let Err(e) = r {
+        eprintln!("could not register client: {}", e);
+        return 1;
+    }
+    println!("client_id: {}", client_id);
+    println!("client_secret: {}", secret);
+    println!("redirect_uris: {}", uris.join(", "));
+    println!("scope: {}", scope);
+    println!();
+    println!("Paste the id and secret into the client now. Only a hash is stored, so the secret cannot be shown again.");
+    0
+}
+
 #[tokio::main]
 async fn main() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         std::process::exit(healthcheck());
+    }
+    if std::env::args().nth(1).as_deref() == Some("oauth-client") {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(oauth_client_cli(&rest).await);
     }
     let config = Config::from_env();
     if let Err(e) = config.validate_startup() {
@@ -2048,7 +2181,7 @@ async fn main() {
     }
     let otel = observability::init_tracing(&config.log_format);
     let bind = config.bind_addr.clone();
-    tracing::info!(bind = %bind, public_origin = %config.public_origin, service = "linq", version = metrics::VERSION, "starting linq");
+    tracing::info!(bind = %bind, public_origin = %config.public_origin, service = "linq", version = metrics::version(), "starting linq");
     let disable_auth = config.disable_auth;
     let pool = match db::init_pool(&config.database_url, disable_auth).await {
         Ok(p) => p,
@@ -2083,6 +2216,10 @@ async fn main() {
         .route("/api/items/{id}", get(api::h_get_item).patch(api::h_update_item).delete(api::h_delete_item))
         .route("/api/items/{id}/links", post(api::h_add_link))
         .route("/api/items/{id}/links/{link_id}", axum::routing::delete(api::h_delete_link))
+        .route(
+            "/api/items/{id}/links/{link_id}/preview",
+            get(api::h_link_preview_image).post(api::h_link_preview_fetch),
+        )
         .route("/api/folders", get(api::h_list_folders).post(api::h_create_folder))
         .route("/api/folders/{id}", axum::routing::delete(api::h_delete_folder))
         .route("/api/tags", get(api::h_list_tags).post(api::h_create_tag))
@@ -2090,10 +2227,14 @@ async fn main() {
         .route("/api/search", get(api::h_search))
         .route("/api/autocomplete", get(api::h_autocomplete))
         .route("/api/stats", get(api::h_stats))
-        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::VERSION,"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
+        .route("/api/version", get(api::h_version))
+        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::version(),"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
         .route("/", get(h_static))
         .route("/{*path}", get(h_static))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+        // The library payload is JSON and dominated by repeated field names, so
+        // gzip takes /api/items from ~780 KB to tens of KB on the wire.
+        .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024))
         .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::REQUEST_TIMEOUT, std::time::Duration::from_secs(30)))

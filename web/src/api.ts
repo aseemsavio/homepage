@@ -32,10 +32,13 @@ export const api = {
   tags: () => req<{tags: Tag[]}>('/api/tags'),
   createTag: (name: string) => req<{tags: Tag[]; created: boolean}>('/api/tags', { method: 'POST', body: JSON.stringify({ name }) }),
   search: (q: string) => req<{items: {score:number; item: Item}[]; count:number; query:string}>(`/api/search?q=${encodeURIComponent(q)}`),
-  suggest: (kind: string, q: string) => req<{suggestions: string[]}>(`/api/autocomplete?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`),
+  suggest: (kind: string, q: string, signal?: AbortSignal) => req<{suggestions: string[]}>(`/api/autocomplete?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`, signal ? { signal } : undefined),
   recent: () => req<RecentGroups>('/api/recent'),
   recordRecent: (item_id: string, link_id: string) => req<{ok: boolean}>('/api/recent', { method: 'POST', body: JSON.stringify({ item_id, link_id }) }),
   stats: () => req<{items:number; links:number}>('/api/stats'),
+  version: () => req<{version: string; repo: string; git_sha?: string}>('/api/version'),
+  linkPreview: (itemId: string, linkId: string) => req<{preview: {available: boolean; reason?: string}}>(`/api/items/${itemId}/links/${linkId}/preview`, { method: 'POST' }),
+  linkPreviewUrl: (itemId: string, linkId: string) => `/api/items/${itemId}/links/${linkId}/preview`,
   users: (q?: string) => req<{users: any[]}>(`/api/users${q ? `?q=${encodeURIComponent(q)}` : ''}`),
 }
 

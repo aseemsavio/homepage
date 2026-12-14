@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode},
     response::IntoResponse,
     Extension, Json,
 };
@@ -213,25 +213,42 @@ pub fn fuzzy_score(query: &str, text: &str) -> f64 {
     if q_tokens.is_empty() || t_tokens.is_empty() {
         return 0.0;
     }
-    // score = mean over query tokens of best match (multi-token queries must match most tokens)
-    let mut total = 0.0;
-    for qt in &q_tokens {
+    if q_tokens.len() == 1 {
+        // Single-word behavior is unchanged: best token similarity, with the
+        // whole-string Levenshtein fallback for short text.
         let mut best = 0.0f64;
         for tt in &t_tokens {
-            let s = token_sim(qt, tt);
-            if s > best {
-                best = s;
-            }
+            best = best.max(token_sim(&q_tokens[0], tt));
         }
-        total += best;
+        let d = levenshtein(&q, &t) as f64;
+        let maxlen = q.len().max(t.len()).max(1) as f64;
+        return best.max(1.0 - d / maxlen);
     }
-    let mut best = total / q_tokens.len() as f64;
-    // whole string similarity as fallback (for single-token, short text)
-    let d = levenshtein(&q, &t) as f64;
-    let maxlen = q.len().max(t.len()).max(1) as f64;
-    let s2 = 1.0 - d / maxlen;
-    best = best.max(s2);
-    best
+    // Multi-word: OR the tokens. An item matches when any token matches any
+    // word, and the score prefers coverage (both tokens beats one) while exact
+    // and prefix matches still beat fuzzy ones. The cutoff is applied to the
+    // best token, so a query of one real word plus junk still finds the real
+    // word but junk alone cannot carry a result. No whole-string Levenshtein
+    // fallback here: comparing a multi-word phrase to a whole haystack is noise.
+    let mut best = 0.0f64;
+    let mut sum = 0.0f64;
+    for qt in &q_tokens {
+        let mut tb = 0.0f64;
+        for tt in &t_tokens {
+            tb = tb.max(token_sim(qt, tt));
+        }
+        if tb > 0.55 {
+            sum += tb;
+        }
+        if tb > best {
+            best = tb;
+        }
+    }
+    if best <= 0.55 {
+        return 0.0;
+    }
+    let mean = sum / q_tokens.len() as f64;
+    0.5 * best + 0.5 * mean
 }
 
 pub async fn ensure_tag(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uuid> {
@@ -347,19 +364,36 @@ pub async fn list_items(
     tag_filter: Option<String>,
     fav_only: bool,
 ) -> Vec<Item> {
-    // Fetch items, then enrich; small dataset so N queries fine.
+    // Constant query count: items, then links and tags for those ids, grouped in
+    // Rust. The tag filter runs in SQL so it never loads rows it would discard.
     #[derive(sqlx::FromRow)]
     struct Row {
         id: Uuid,
+        folder_id: Option<Uuid>,
+        folder_name: Option<String>,
+        title: String,
+        description: Option<String>,
+        icon: String,
+        color: String,
+        type_: String,
+        is_favorite: bool,
+        created_at: time::OffsetDateTime,
+        updated_at: time::OffsetDateTime,
     }
     let rows = sqlx::query_as::<_, Row>(
         r#"
-        SELECT i.id
+        SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
+               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id
         WHERE i.owner_id=$1
           AND ($2::uuid IS NULL OR i.folder_id=$2)
           AND ($3::text IS NULL OR i.type=$3)
           AND ($4::bool=false OR i.is_favorite=true)
+          AND ($5::text IS NULL
+               OR EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id
+                          WHERE it.item_id=i.id AND lower(t.name)=lower($5))
+               OR EXISTS (SELECT 1 FROM item_links l, unnest(l.tags) AS lt(tag)
+                          WHERE l.item_id=i.id AND lower(lt.tag)=lower($5)))
         ORDER BY i.is_favorite DESC, i.updated_at DESC
     "#,
     )
@@ -367,27 +401,78 @@ pub async fn list_items(
     .bind(folder_filter)
     .bind(type_filter.as_deref())
     .bind(fav_only)
+    .bind(tag_filter.as_deref())
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    let mut out = Vec::new();
-    for r in rows {
-        if let Some(item) = fetch_item(pool, owner_id, r.id).await {
-            if let Some(t) = &tag_filter {
-                let tl = t.to_lowercase();
-                let has = item.tags.iter().any(|x| x.to_lowercase() == tl)
-                    || item
-                        .links
-                        .iter()
-                        .any(|l| l.tags.iter().any(|x| x.to_lowercase() == tl));
-                if !has {
-                    continue;
-                }
-            }
-            out.push(item);
-        }
+    if rows.is_empty() {
+        return Vec::new();
     }
-    out
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    #[derive(sqlx::FromRow)]
+    struct LinkRow {
+        id: Uuid,
+        item_id: Uuid,
+        url: String,
+        label: Option<String>,
+        icon: Option<String>,
+        tags: Vec<String>,
+        sort_order: i32,
+    }
+    let link_rows = sqlx::query_as::<_, LinkRow>(
+        "SELECT id,item_id,url,label,icon,tags,sort_order FROM item_links WHERE item_id = ANY($1) ORDER BY item_id, sort_order, created_at",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    #[derive(sqlx::FromRow)]
+    struct TagRow {
+        item_id: Uuid,
+        name: String,
+    }
+    let tag_rows = sqlx::query_as::<_, TagRow>(
+        "SELECT it.item_id, t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id = ANY($1) ORDER BY it.item_id, t.name",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut links_by: std::collections::HashMap<Uuid, Vec<ItemLink>> =
+        std::collections::HashMap::new();
+    for l in link_rows {
+        links_by.entry(l.item_id).or_default().push(ItemLink {
+            id: l.id,
+            item_id: l.item_id,
+            url: l.url,
+            label: l.label,
+            icon: l.icon,
+            tags: l.tags,
+            sort_order: l.sort_order,
+        });
+    }
+    let mut tags_by: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    for t in tag_rows {
+        tags_by.entry(t.item_id).or_default().push(t.name);
+    }
+    rows.into_iter()
+        .map(|r| Item {
+            id: r.id,
+            folder_id: r.folder_id,
+            folder_name: r.folder_name,
+            title: r.title,
+            description: r.description,
+            icon: r.icon,
+            color: r.color,
+            type_: r.type_,
+            is_favorite: r.is_favorite,
+            tags: tags_by.remove(&r.id).unwrap_or_default(),
+            links: links_by.remove(&r.id).unwrap_or_default(),
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -734,6 +819,131 @@ pub async fn h_delete_link(
     }
 }
 
+/// Owned link URL for a preview request, or None when the link is not the
+/// caller's. Ownership is checked before any network work happens.
+async fn owned_link_url(
+    pool: &PgPool,
+    owner_id: Uuid,
+    item_id: Uuid,
+    link_id: Uuid,
+) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT l.url FROM item_links l JOIN items i ON i.id=l.item_id WHERE l.id=$1 AND l.item_id=$2 AND i.owner_id=$3",
+    )
+    .bind(link_id)
+    .bind(item_id)
+    .bind(owner_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Fetch (or refresh) the OpenGraph thumbnail for one link. Explicit action
+/// only: nothing calls this while rendering a list, so no card load can reach
+/// a third-party host on its own.
+pub async fn h_link_preview_fetch(
+    Path((id, link_id)): Path<(Uuid, Uuid)>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+) -> impl IntoResponse {
+    let url = match owned_link_url(&state.pool, auth.effective_user_id, id, link_id).await {
+        Some(u) => u,
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error":"link not found"})),
+            )
+                .into_response()
+        }
+    };
+    match crate::preview::fetch_preview(&url, state.config.preview_allow_private).await {
+        Ok(p) => {
+            let _ = sqlx::query(
+                r#"INSERT INTO link_previews (link_id, status, image_url, content_type, image, fetched_at)
+                   VALUES ($1,'ok',$2,$3,$4,now())
+                   ON CONFLICT (link_id) DO UPDATE SET status='ok', image_url=excluded.image_url,
+                     content_type=excluded.content_type, image=excluded.image, fetched_at=now()"#,
+            )
+            .bind(link_id)
+            .bind(&p.image_url)
+            .bind(&p.content_type)
+            .bind(&p.bytes)
+            .execute(&state.pool)
+            .await;
+            state.metrics.inc("previews_total", &[("result", "ok")]);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"preview": {"available": true}})),
+            )
+                .into_response()
+        }
+        Err(reason) => {
+            let _ = sqlx::query(
+                r#"INSERT INTO link_previews (link_id, status, fetched_at) VALUES ($1,'none',now())
+                   ON CONFLICT (link_id) DO UPDATE SET status='none', image=NULL, content_type=NULL, fetched_at=now()"#,
+            )
+            .bind(link_id)
+            .execute(&state.pool)
+            .await;
+            // The reason is a short category ("blocked address", "no image"),
+            // never the URL or the resolved host.
+            state.metrics.inc("previews_total", &[("result", reason)]);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"preview": {"available": false, "reason": reason}})),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Serve the stored thumbnail from linq. No redirect to the origin, no
+/// third-party request from the browser, so the CSP needs no frame/img source.
+pub async fn h_link_preview_image(
+    Path((id, link_id)): Path<(Uuid, Uuid)>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+) -> impl IntoResponse {
+    let row: Option<(Vec<u8>, Option<String>)> = sqlx::query_as(
+        r#"SELECT p.image, p.content_type FROM link_previews p
+           JOIN item_links l ON l.id=p.link_id
+           JOIN items i ON i.id=l.item_id
+           WHERE p.link_id=$1 AND l.item_id=$2 AND i.owner_id=$3
+             AND p.status='ok' AND p.image IS NOT NULL"#,
+    )
+    .bind(link_id)
+    .bind(id)
+    .bind(auth.effective_user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some((bytes, ctype)) => {
+            let ct = ctype.unwrap_or_else(|| "image/png".to_string());
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            if let Ok(v) = HeaderValue::from_str(&ct) {
+                resp.headers_mut().insert("Content-Type", v);
+            }
+            resp.headers_mut().insert(
+                "Cache-Control",
+                HeaderValue::from_static("private, max-age=86400"),
+            );
+            resp.headers_mut().insert(
+                "X-Content-Type-Options",
+                HeaderValue::from_static("nosniff"),
+            );
+            resp
+        }
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"no preview"})),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn h_list_folders(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -929,82 +1139,70 @@ pub async fn h_search(
     Json(serde_json::json!({"items": results, "count": results.len(), "query": qv}))
 }
 
+/// Literal substring pattern for ILIKE. User input is never treated as a
+/// wildcard, and the pattern is trgm-index friendly.
+fn like_contains(q: &str) -> String {
+    let escaped = q
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{}%", escaped)
+}
+
 pub async fn h_autocomplete(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Query(q): Query<AutocompleteQuery>,
 ) -> impl IntoResponse {
-    let ql = q.q.unwrap_or_default().to_lowercase();
-    let items = list_items(&state.pool, auth.effective_user_id, None, None, None, false).await;
-    let mut suggestions: Vec<String> = Vec::new();
-    match q.kind.as_str() {
+    let ql = q.q.unwrap_or_default().trim().to_lowercase();
+    let pattern = like_contains(&ql);
+    let owner = auth.effective_user_id;
+    // One query per request, whatever the library size: SELECT DISTINCT over the
+    // owning table with a trgm-backed substring match plus similarity for typos.
+    let sql = match q.kind.as_str() {
         "tag" => {
-            let mut set = std::collections::HashSet::new();
-            for i in &items {
-                for t in &i.tags {
-                    set.insert(t.clone());
-                }
-                for l in &i.links {
-                    for t in &l.tags {
-                        set.insert(t.clone());
-                    }
-                }
-            }
-            let db_tags: Vec<String> =
-                sqlx::query_scalar("SELECT name FROM tags WHERE owner_id=$1")
-                    .bind(auth.effective_user_id)
-                    .fetch_all(&state.pool)
-                    .await
-                    .unwrap_or_default();
-            for t in db_tags {
-                set.insert(t);
-            }
-            for s in set {
-                if s.to_lowercase().contains(&ql) || fuzzy_score(&ql, &s) > 0.6 {
-                    suggestions.push(s);
-                }
-            }
+            r#"
+            SELECT name FROM (
+              SELECT DISTINCT name FROM tags WHERE owner_id=$1
+              UNION
+              SELECT DISTINCT unnest(l.tags) AS name FROM item_links l
+                JOIN items i ON i.id=l.item_id WHERE i.owner_id=$1
+            ) s
+            WHERE $2='' OR name ILIKE $3 ESCAPE '\' OR similarity(name,$2) > 0.3
+            ORDER BY name LIMIT 10
+        "#
         }
         "folder" => {
-            let rows: Vec<String> =
-                sqlx::query_scalar("SELECT name FROM folders WHERE owner_id=$1 ORDER BY name")
-                    .bind(auth.effective_user_id)
-                    .fetch_all(&state.pool)
-                    .await
-                    .unwrap_or_default();
-            for s in rows {
-                if s.to_lowercase().contains(&ql) || fuzzy_score(&ql, &s) > 0.6 {
-                    suggestions.push(s);
-                }
-            }
-        }
-        "title" | "item" => {
-            for i in &items {
-                if i.title.to_lowercase().contains(&ql) || fuzzy_score(&ql, &i.title) > 0.55 {
-                    suggestions.push(i.title.clone());
-                }
-            }
+            r#"
+            SELECT name FROM folders WHERE owner_id=$1
+              AND ($2='' OR name ILIKE $3 ESCAPE '\' OR similarity(name,$2) > 0.3)
+            ORDER BY name LIMIT 10
+        "#
         }
         "url" => {
-            for i in &items {
-                for l in &i.links {
-                    if l.url.to_lowercase().contains(&ql) || fuzzy_score(&ql, &l.url) > 0.5 {
-                        suggestions.push(l.url.clone());
-                    }
-                }
-            }
+            r#"
+            SELECT DISTINCT l.url FROM item_links l JOIN items i ON i.id=l.item_id
+            WHERE i.owner_id=$1
+              AND ($2='' OR l.url ILIKE $3 ESCAPE '\' OR similarity(l.url,$2) > 0.5)
+            ORDER BY 1 LIMIT 10
+        "#
         }
+        // "title", "item" and anything else: item titles.
         _ => {
-            for i in &items {
-                if i.title.to_lowercase().contains(&ql) {
-                    suggestions.push(i.title.clone());
-                }
-            }
+            r#"
+            SELECT title FROM items WHERE owner_id=$1
+              AND ($2='' OR title ILIKE $3 ESCAPE '\' OR similarity(title,$2) > 0.55)
+            ORDER BY title LIMIT 10
+        "#
         }
-    }
-    suggestions.sort();
-    suggestions.dedup();
-    suggestions.truncate(10);
+    };
+    let suggestions: Vec<String> = sqlx::query_scalar::<_, String>(sql)
+        .bind(owner)
+        .bind(&ql)
+        .bind(&pattern)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
     Json(serde_json::json!({"suggestions": suggestions}))
 }
 
@@ -1091,6 +1289,18 @@ pub async fn h_stats(
     Json(
         serde_json::json!({"items": c_items, "links": c_links, "folders": c_folders, "tags": c_tags}),
     )
+}
+
+/// Running build, for the UI footer. Additive: version always present, sha optional.
+pub async fn h_version() -> impl IntoResponse {
+    let mut body = serde_json::json!({
+        "version": crate::metrics::version(),
+        "repo": "https://github.com/aseemsavio/linq",
+    });
+    if let Some(sha) = crate::metrics::GIT_SHA {
+        body["git_sha"] = serde_json::json!(sha);
+    }
+    Json(body)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1323,6 +1533,28 @@ mod tests {
         assert!(fuzzy_score("plex tailscale", hay) >= 0.55);
         assert!(fuzzy_score("notarealhost", "host") < 0.55);
         assert!(fuzzy_score("", "anything") == 0.0);
+    }
+    #[test]
+    fn multi_word_or_semantics() {
+        // One query term in the title, the other in a link tag: both exist.
+        let scoolinary =
+            "Neapolitan Pizza https://scoolinary.com/courses/neapolitan-pizza Course food";
+        assert!(fuzzy_score("pizza course", scoolinary) >= 0.55);
+        // One junk term must not hide the real one.
+        assert!(fuzzy_score("zzzz pizza", "Neapolitan Pizza") >= 0.55);
+        // Typo tolerance is per token.
+        assert!(fuzzy_score("grafan monitorng", "Grafana (observability)") >= 0.55);
+        // Coverage wins, and exact beats fuzzy.
+        let both = fuzzy_score("pizza course", scoolinary);
+        let one = fuzzy_score("pizza course", "Neapolitan Pizza");
+        assert!(both > one);
+        let exact = fuzzy_score("grafana dashboards", "Grafana dashboards");
+        let fuzzy = fuzzy_score("grafana dashbords", "Grafana dashboards");
+        assert!(exact > fuzzy);
+        // Junk alone still returns nothing.
+        assert!(fuzzy_score("zzzz qqqq", "Neapolitan Pizza") < 0.55);
+        // Single-word scoring is untouched.
+        assert_eq!(fuzzy_score("pizza", "Neapolitan Pizza"), 1.0);
     }
     #[test]
     fn detect_type_rules() {

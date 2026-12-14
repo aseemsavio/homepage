@@ -98,6 +98,10 @@ pre-migration schema upgrade in place; back up before major upgrades anyway.
 never raw paths or user ids:
 
 - `http_requests_total{method,route,status}`
+- `http_request_errors_total{method,route,class}` (`class` is `4xx` or `5xx`,
+  so a per-route error rate needs no status regex join)
+- `http_probe_requests_total{route}`: `/healthz`, `/readyz` and `/metrics` are
+  counted here only, so probes and scrapes never drown real traffic
 - `http_request_duration_seconds{method,route}` (histogram)
 - `linq_build_info{version}`, `db_pool_connections{state}`,
   `process_resident_memory_bytes`, `process_cpu_seconds_total`
@@ -110,10 +114,12 @@ reachable beyond your scrape network.
 
 ## 6. Logs and OTEL
 
-JSON logs by default (`LOG_FORMAT=pretty` locally). Each request log line
-carries timestamp, level, service, version, target, request id
-(`X-Request-Id`, propagated or generated), method, matched route, status,
-latency, trace id and span id. Secrets are never logged.
+JSON logs by default (`LOG_FORMAT=pretty` locally). There is no per-request
+INFO line: volume, latency and status live in the metrics above. Requests that
+need a human are logged with the matched route, method, status, latency,
+request id (`X-Request-Id`, propagated or generated), trace id and span id:
+`WARN` for 4xx (including auth failures) and `ERROR` for 5xx. Secrets are
+never logged.
 
 Optional tracing export (disabled when unset):
 
@@ -130,3 +136,13 @@ There is no in-process rate limiting: linq is stateless and scales
 horizontally, so enforce any rate limits at your edge/reverse proxy.
 Mutating `/api` requests with a foreign `Origin` get `403`; absent
 `Origin` (non-browser clients) is allowed. No CORS headers are sent.
+
+Link previews are fetched on card hover (desktop pointers only, never on page
+load, never on touch) and cached per link, so they are treated as SSRF surface: loopback, RFC1918, IPv6
+link-local, CGNAT and cloud metadata addresses are refused, every redirect hop
+is re-resolved and pinned to the checked address, responses are capped
+(512 KiB HTML, 2 MiB image), requests are timeout-bound, and no cookies are
+sent. SVG is refused. The URL never appears in a log line or metric label; the
+metric is `previews_total{result}`. `PREVIEW_ALLOW_PRIVATE=true` deliberately
+lifts the private-address block for LAN links, so only enable it where every
+user is trusted.
