@@ -387,15 +387,20 @@ export function SuggestInput({ value, onChange, kind, placeholder, multi, onCrea
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
 
-  useEffect(() => {
-    let live = true
-    api.suggest(kind, value)
-      .then(r => { if (live) setOpts(r.suggestions) })
-      .catch(() => {})
-    return () => { live = false }
-  }, [value, kind])
-
   const current = (multi ? (value.split(',').pop() || '') : value).trim()
+
+  // Debounce plus cancellation: while typing quickly only the last prefix is
+  // requested, and the in-flight request is aborted instead of being ignored.
+  useEffect(() => {
+    const ctrl = new AbortController()
+    const t = window.setTimeout(() => {
+      api.suggest(kind, current, ctrl.signal)
+        .then(r => { if (!ctrl.signal.aborted) setOpts(r.suggestions) })
+        .catch(() => {})
+    }, 130)
+    return () => { window.clearTimeout(t); ctrl.abort() }
+  }, [current, kind])
+
   const suggestions = useMemo(() => {
     const seen = new Set<string>()
     return [...opts, ...extra].filter(v => {

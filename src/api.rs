@@ -1014,82 +1014,70 @@ pub async fn h_search(
     Json(serde_json::json!({"items": results, "count": results.len(), "query": qv}))
 }
 
+/// Literal substring pattern for ILIKE. User input is never treated as a
+/// wildcard, and the pattern is trgm-index friendly.
+fn like_contains(q: &str) -> String {
+    let escaped = q
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{}%", escaped)
+}
+
 pub async fn h_autocomplete(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Query(q): Query<AutocompleteQuery>,
 ) -> impl IntoResponse {
-    let ql = q.q.unwrap_or_default().to_lowercase();
-    let items = list_items(&state.pool, auth.effective_user_id, None, None, None, false).await;
-    let mut suggestions: Vec<String> = Vec::new();
-    match q.kind.as_str() {
+    let ql = q.q.unwrap_or_default().trim().to_lowercase();
+    let pattern = like_contains(&ql);
+    let owner = auth.effective_user_id;
+    // One query per request, whatever the library size: SELECT DISTINCT over the
+    // owning table with a trgm-backed substring match plus similarity for typos.
+    let sql = match q.kind.as_str() {
         "tag" => {
-            let mut set = std::collections::HashSet::new();
-            for i in &items {
-                for t in &i.tags {
-                    set.insert(t.clone());
-                }
-                for l in &i.links {
-                    for t in &l.tags {
-                        set.insert(t.clone());
-                    }
-                }
-            }
-            let db_tags: Vec<String> =
-                sqlx::query_scalar("SELECT name FROM tags WHERE owner_id=$1")
-                    .bind(auth.effective_user_id)
-                    .fetch_all(&state.pool)
-                    .await
-                    .unwrap_or_default();
-            for t in db_tags {
-                set.insert(t);
-            }
-            for s in set {
-                if s.to_lowercase().contains(&ql) || fuzzy_score(&ql, &s) > 0.6 {
-                    suggestions.push(s);
-                }
-            }
+            r#"
+            SELECT name FROM (
+              SELECT DISTINCT name FROM tags WHERE owner_id=$1
+              UNION
+              SELECT DISTINCT unnest(l.tags) AS name FROM item_links l
+                JOIN items i ON i.id=l.item_id WHERE i.owner_id=$1
+            ) s
+            WHERE $2='' OR name ILIKE $3 ESCAPE '\' OR similarity(name,$2) > 0.3
+            ORDER BY name LIMIT 10
+        "#
         }
         "folder" => {
-            let rows: Vec<String> =
-                sqlx::query_scalar("SELECT name FROM folders WHERE owner_id=$1 ORDER BY name")
-                    .bind(auth.effective_user_id)
-                    .fetch_all(&state.pool)
-                    .await
-                    .unwrap_or_default();
-            for s in rows {
-                if s.to_lowercase().contains(&ql) || fuzzy_score(&ql, &s) > 0.6 {
-                    suggestions.push(s);
-                }
-            }
-        }
-        "title" | "item" => {
-            for i in &items {
-                if i.title.to_lowercase().contains(&ql) || fuzzy_score(&ql, &i.title) > 0.55 {
-                    suggestions.push(i.title.clone());
-                }
-            }
+            r#"
+            SELECT name FROM folders WHERE owner_id=$1
+              AND ($2='' OR name ILIKE $3 ESCAPE '\' OR similarity(name,$2) > 0.3)
+            ORDER BY name LIMIT 10
+        "#
         }
         "url" => {
-            for i in &items {
-                for l in &i.links {
-                    if l.url.to_lowercase().contains(&ql) || fuzzy_score(&ql, &l.url) > 0.5 {
-                        suggestions.push(l.url.clone());
-                    }
-                }
-            }
+            r#"
+            SELECT DISTINCT l.url FROM item_links l JOIN items i ON i.id=l.item_id
+            WHERE i.owner_id=$1
+              AND ($2='' OR l.url ILIKE $3 ESCAPE '\' OR similarity(l.url,$2) > 0.5)
+            ORDER BY 1 LIMIT 10
+        "#
         }
+        // "title", "item" and anything else: item titles.
         _ => {
-            for i in &items {
-                if i.title.to_lowercase().contains(&ql) {
-                    suggestions.push(i.title.clone());
-                }
-            }
+            r#"
+            SELECT title FROM items WHERE owner_id=$1
+              AND ($2='' OR title ILIKE $3 ESCAPE '\' OR similarity(title,$2) > 0.55)
+            ORDER BY title LIMIT 10
+        "#
         }
-    }
-    suggestions.sort();
-    suggestions.dedup();
-    suggestions.truncate(10);
+    };
+    let suggestions: Vec<String> = sqlx::query_scalar::<_, String>(sql)
+        .bind(owner)
+        .bind(&ql)
+        .bind(&pattern)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
     Json(serde_json::json!({"suggestions": suggestions}))
 }
 
