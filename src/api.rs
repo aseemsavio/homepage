@@ -347,19 +347,36 @@ pub async fn list_items(
     tag_filter: Option<String>,
     fav_only: bool,
 ) -> Vec<Item> {
-    // Fetch items, then enrich; small dataset so N queries fine.
+    // Constant query count: items, then links and tags for those ids, grouped in
+    // Rust. The tag filter runs in SQL so it never loads rows it would discard.
     #[derive(sqlx::FromRow)]
     struct Row {
         id: Uuid,
+        folder_id: Option<Uuid>,
+        folder_name: Option<String>,
+        title: String,
+        description: Option<String>,
+        icon: String,
+        color: String,
+        type_: String,
+        is_favorite: bool,
+        created_at: time::OffsetDateTime,
+        updated_at: time::OffsetDateTime,
     }
     let rows = sqlx::query_as::<_, Row>(
         r#"
-        SELECT i.id
+        SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
+               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id
         WHERE i.owner_id=$1
           AND ($2::uuid IS NULL OR i.folder_id=$2)
           AND ($3::text IS NULL OR i.type=$3)
           AND ($4::bool=false OR i.is_favorite=true)
+          AND ($5::text IS NULL
+               OR EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id=it.tag_id
+                          WHERE it.item_id=i.id AND lower(t.name)=lower($5))
+               OR EXISTS (SELECT 1 FROM item_links l, unnest(l.tags) AS lt(tag)
+                          WHERE l.item_id=i.id AND lower(lt.tag)=lower($5)))
         ORDER BY i.is_favorite DESC, i.updated_at DESC
     "#,
     )
@@ -367,27 +384,78 @@ pub async fn list_items(
     .bind(folder_filter)
     .bind(type_filter.as_deref())
     .bind(fav_only)
+    .bind(tag_filter.as_deref())
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    let mut out = Vec::new();
-    for r in rows {
-        if let Some(item) = fetch_item(pool, owner_id, r.id).await {
-            if let Some(t) = &tag_filter {
-                let tl = t.to_lowercase();
-                let has = item.tags.iter().any(|x| x.to_lowercase() == tl)
-                    || item
-                        .links
-                        .iter()
-                        .any(|l| l.tags.iter().any(|x| x.to_lowercase() == tl));
-                if !has {
-                    continue;
-                }
-            }
-            out.push(item);
-        }
+    if rows.is_empty() {
+        return Vec::new();
     }
-    out
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    #[derive(sqlx::FromRow)]
+    struct LinkRow {
+        id: Uuid,
+        item_id: Uuid,
+        url: String,
+        label: Option<String>,
+        icon: Option<String>,
+        tags: Vec<String>,
+        sort_order: i32,
+    }
+    let link_rows = sqlx::query_as::<_, LinkRow>(
+        "SELECT id,item_id,url,label,icon,tags,sort_order FROM item_links WHERE item_id = ANY($1) ORDER BY item_id, sort_order, created_at",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    #[derive(sqlx::FromRow)]
+    struct TagRow {
+        item_id: Uuid,
+        name: String,
+    }
+    let tag_rows = sqlx::query_as::<_, TagRow>(
+        "SELECT it.item_id, t.name FROM item_tags it JOIN tags t ON t.id=it.tag_id WHERE it.item_id = ANY($1) ORDER BY it.item_id, t.name",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut links_by: std::collections::HashMap<Uuid, Vec<ItemLink>> =
+        std::collections::HashMap::new();
+    for l in link_rows {
+        links_by.entry(l.item_id).or_default().push(ItemLink {
+            id: l.id,
+            item_id: l.item_id,
+            url: l.url,
+            label: l.label,
+            icon: l.icon,
+            tags: l.tags,
+            sort_order: l.sort_order,
+        });
+    }
+    let mut tags_by: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    for t in tag_rows {
+        tags_by.entry(t.item_id).or_default().push(t.name);
+    }
+    rows.into_iter()
+        .map(|r| Item {
+            id: r.id,
+            folder_id: r.folder_id,
+            folder_name: r.folder_name,
+            title: r.title,
+            description: r.description,
+            icon: r.icon,
+            color: r.color,
+            type_: r.type_,
+            is_favorite: r.is_favorite,
+            tags: tags_by.remove(&r.id).unwrap_or_default(),
+            links: links_by.remove(&r.id).unwrap_or_default(),
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
