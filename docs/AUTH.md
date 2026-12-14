@@ -65,3 +65,52 @@ client config; OpenCode stores and refreshes its tokens itself.
    and CSRF-protected. Deny returns `error=access_denied`.
 3. Codes are exact-redirect, single-use, short-lived. Tokens are bridge JWTs
    with `aud` set to `PUBLIC_ORIGIN`, plus rotating refresh tokens.
+
+### Supported hosted clients
+
+| Client | How it connects | Redirect handling |
+|---|---|---|
+| Claude (web, Desktop, iOS, Cowork) | paste `https://your-host/mcp`, sign in | builtin exact URI `https://claude.ai/api/mcp/auth_callback` |
+| Cursor, OpenCode, VS Code, other local clients | paste `https://your-host/mcp`, sign in | dynamic registration; loopback or custom scheme |
+| Gemini (custom connector) | paste `https://your-host/mcp`, then Client ID + Client secret from the step below | pre-registered confidential client with the exact per-account callback |
+
+Builtin callbacks are **exact matches only**. There are no wildcard hosts or
+prefixes, and PKCE is required for every client, confidential or not.
+
+Gemini has no single fixed callback: the URI it shows under **Copy redirect
+URI** contains your own Google account id
+(`https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-...`)
+and differs per account and per MCP host. Guessing a pattern for it would
+mean trusting every Google account, so instead register the exact URI it
+shows:
+
+```bash
+# Local docker compose
+docker compose exec app /linq oauth-client add \
+  --name "Gemini" \
+  --redirect-uri "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<yours>"
+
+# Kubernetes
+kubectl -n personal exec deploy/linq -- /linq oauth-client add \
+  --name "Gemini" \
+  --redirect-uri "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<yours>"
+```
+
+The command prints `client_id` and `client_secret` once (only a SHA-256 hash of
+the secret is stored), then paste both into Gemini's **Additional settings** and
+click **Next**. Repeat with extra `--redirect-uri` flags if the same client
+should accept more than one exact callback, and add `--scope` to narrow scopes.
+The command uses `DATABASE_URL` and applies pending migrations like a normal
+start, so it needs the same credentials the app already has.
+
+To revoke a pre-registered client, delete its row (this also removes its
+pending codes, refresh tokens and consents):
+
+```sql
+DELETE FROM oauth_clients WHERE client_id = '<client_id>';
+```
+
+No rebuild is needed for any of this: a new hosted client is either dynamic
+registration, an exact URI added with `linq oauth-client add`, or an origin in
+`OAUTH_ALLOWED_REDIRECT_ORIGINS` when the provider really does use one origin
+for all users.

@@ -48,6 +48,26 @@ Discovery: `/.well-known/oauth-protected-resource` (advertises the bridge as aut
 `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`.
 Bridge registration/consent/token flow: see [AUTH.md](AUTH.md).
 
+### Hosted clients and pre-registered clients
+
+Supported out of the box: Claude (fixed exact callback), plus any client that
+can use a loopback or custom-scheme redirect via dynamic registration (Cursor,
+OpenCode, VS Code). Gemini asks for a client id and secret instead, because its
+callback embeds the user's own Google account id, so register the exact URI it
+shows:
+
+```bash
+linq oauth-client add --name Gemini \
+  --redirect-uri "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-<yours>"
+```
+
+Run it where the app can reach the database (`docker compose exec app /linq
+oauth-client add ...` or `kubectl exec deploy/linq -- /linq oauth-client add ...`).
+It prints `client_id` and `client_secret` once and stores only the secret hash.
+There is no HTTP endpoint or web UI for this, and no rebuild is needed. Full
+detail, revoking a client, and the exact redirect allowlist rules live in
+[AUTH.md](AUTH.md#supported-hosted-clients).
+
 ## Ops endpoints
 
 | Endpoint | Auth | Purpose |

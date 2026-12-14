@@ -896,7 +896,8 @@ async fn h_oauth_register(
                 Json(serde_json::json!({
                     "error": "invalid_redirect_uri",
                     "error_description": format!(
-                        "redirect_uri not allowed: {u}; loopback, custom schemes, https://claude.ai/api/mcp/auth_callback and OAUTH_ALLOWED_REDIRECT_ORIGINS are accepted"
+                        "redirect_uri not allowed: {u}; accepted: loopback (127.0.0.1, localhost, [::1]), https://localhost, custom schemes, exact hosted callbacks ({}), and origins in OAUTH_ALLOWED_REDIRECT_ORIGINS. For a hosted client with a fixed per-account callback, pre-register it with: linq oauth-client add --name <client> --redirect-uri {u}",
+                        BUILTIN_REDIRECT_URIS.join(", ")
                     )
                 })),
             )
@@ -972,6 +973,11 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 
 /// Fixed OAuth callbacks of hosted MCP clients that are trusted by default.
 /// Exact match only: no other host, port, path or query is covered.
+///
+/// Gemini is intentionally absent: its callback embeds the user's own Google
+/// account id (`https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-...`),
+/// so there is no single fixed URI to pin. Register the exact URI it shows with
+/// `linq oauth-client add --name Gemini --redirect-uri <uri>` instead.
 pub const BUILTIN_REDIRECT_URIS: &[&str] = &["https://claude.ai/api/mcp/auth_callback"];
 
 /// Redirect allowlist for dynamic client registration.
@@ -2059,10 +2065,112 @@ async fn wait_for_signal() {
 }
 
 // ---------------- main ----------------
+const OAUTH_CLIENT_USAGE: &str = "usage: linq oauth-client add --name <client> --redirect-uri <uri> [--redirect-uri <uri>] [--scope <scopes>]
+
+Registers a confidential OAuth client for a hosted MCP client whose callback
+cannot be registered dynamically (for example Gemini, whose callback contains
+your own Google account id). Prints the client id and the client secret once;
+only a hash of the secret is stored. Uses DATABASE_URL and applies pending
+migrations, exactly like a normal start.";
+
+/// Admin/operator CLI: pre-register a confidential client without a rebuild.
+/// The secret is printed exactly once and never logged or stored in plain text.
+async fn oauth_client_cli(args: &[String]) -> i32 {
+    if args.first().map(|s| s.as_str()) != Some("add") {
+        eprintln!("{}", OAUTH_CLIENT_USAGE);
+        return 2;
+    }
+    let mut name: Option<String> = None;
+    let mut scope = "openid profile email".to_string();
+    let mut uris: Vec<String> = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" => {
+                name = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--redirect-uri" => {
+                if let Some(v) = args.get(i + 1) {
+                    uris.push(v.trim().to_string());
+                }
+                i += 2;
+            }
+            "--scope" => {
+                if let Some(v) = args.get(i + 1) {
+                    scope = v.trim().to_string();
+                }
+                i += 2;
+            }
+            other => {
+                eprintln!("unknown argument: {other}\n\n{}", OAUTH_CLIENT_USAGE);
+                return 2;
+            }
+        }
+    }
+    if uris.is_empty() {
+        eprintln!(
+            "at least one --redirect-uri is required\n\n{}",
+            OAUTH_CLIENT_USAGE
+        );
+        return 2;
+    }
+    for u in &uris {
+        let ok = url::Url::parse(u)
+            .map(|p| {
+                !p.scheme().is_empty()
+                    && (p.host_str().is_some()
+                        || !matches!(p.scheme(), "http" | "https")
+                        || u.starts_with("https://localhost"))
+            })
+            .unwrap_or(false);
+        if !ok {
+            eprintln!("invalid redirect uri: {u}");
+            return 2;
+        }
+    }
+    let cfg = Config::from_env();
+    let pool = match db::init_pool(&cfg.database_url, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("database error: {}", e);
+            return 1;
+        }
+    };
+    let client_id = uuid::Uuid::new_v4().to_string();
+    let secret = rand_str(48);
+    let hash = sha256_hex(&secret);
+    let r = sqlx::query("INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, response_types, scope) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        .bind(&client_id)
+        .bind(&hash)
+        .bind(name.as_deref())
+        .bind(&uris)
+        .bind(vec!["authorization_code".to_string(), "refresh_token".to_string()])
+        .bind(vec!["code".to_string()])
+        .bind(&scope)
+        .execute(&pool)
+        .await;
+    if let Err(e) = r {
+        eprintln!("could not register client: {}", e);
+        return 1;
+    }
+    println!("client_id: {}", client_id);
+    println!("client_secret: {}", secret);
+    println!("redirect_uris: {}", uris.join(", "));
+    println!("scope: {}", scope);
+    println!();
+    println!("Paste the id and secret into the client now. Only a hash is stored, so the secret cannot be shown again.");
+    0
+}
+
 #[tokio::main]
 async fn main() {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         std::process::exit(healthcheck());
+    }
+    if std::env::args().nth(1).as_deref() == Some("oauth-client") {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(oauth_client_cli(&rest).await);
     }
     let config = Config::from_env();
     if let Err(e) = config.validate_startup() {
