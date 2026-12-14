@@ -33,7 +33,7 @@ private ranges blocked, no third-party request from your browser, nothing
 prefetched). Arrow keys move across cards and folder rows, Space opens the
 detail sheet, Enter opens the item immediately, Home and End jump to the ends.
 Folders start collapsed with just their name and count, except the first one,
-and a persistent favourite marker survives without hovering.
+and a persistent favorite marker survives without hovering.
 
 ![Item detail, dark](docs/assets/detail-dark.png)
 
