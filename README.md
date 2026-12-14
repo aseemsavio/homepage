@@ -12,12 +12,17 @@ shared state. **OIDC SSO only.**
 Home is a command palette, not a grid of cards. It shows your 3 most used and
 2 last used items. Type a word and press Enter to search titles, notes, folders,
 tags, labels, link tags and URLs. Typos are fine. The bar glides to the top and
-results rise from the bottom, 50 at a time, with a quiet pager. Up/Down move
-between results and Enter opens the active one.
+results rise from the bottom, 10 at a time, with a quiet pager. Up/Down move
+between results and Enter opens the active one. Search state lives in the URL
+(`/?q=term`), so back/forward restores it and opening a result or pressing
+Escape returns to a clean main palette. Hovering a result on desktop shows the
+same cached, server-fetched page preview as library cards.
 
 Paste a link, IP address, localhost or domain and the bar offers to create it
 instead. Enter opens the existing add flow with the URL normalized and the link
-field focused; choose Search instead if you meant to search the text.
+field focused; the title is pre-filled from the page title (or hostname as a
+fallback) while staying editable. Choose Search instead if you meant to search
+the text.
 
 ![Search, dark](docs/assets/home-search-dark.png)
 
@@ -110,7 +115,8 @@ trust, and linq only ever holds a session cookie and short-lived tokens.
   secrets and `COOKIE_SECURE=false` on an HTTPS origin.
 - Two roles: **user** (own data only) and **admin** (via `ADMIN_EMAILS` or an
   exact role from `OIDC_ADMIN_ROLES`). Role matching is exact, never a
-  substring. Admin impersonation shows a banner and writes actor, target,
+  substring. Admin impersonation is opt-in (`IMPERSONATION_ENABLED=true`,
+  off by default); when enabled it shows a banner and writes actor, target,
   timestamp and request id to the audit log. Non-admins get `403`.
 
 Tested first-class with Zitadel, which is bundled in `docker-compose.yml`.
@@ -125,7 +131,8 @@ your groups, your lifecycle, your IdP. Not ours.
   mobile layout.
 - **Three-step add flow**, folder and tag creation inline on Enter, icon
   picker with pinned search.
-- **Admin page** at `/admin` with user search and audited impersonation.
+- **Admin page** at `/admin` with user search and audited impersonation when
+  `IMPERSONATION_ENABLED=true` (off by default).
 - **Dark by default**, light on toggle, reduced-motion respected.
 - **Version you can see**: `linq vX.Y.Z` in the account menu and the library
   footer, linking back to this repo. The version is baked in from the release

@@ -283,13 +283,27 @@ async fn call_tool(
             }
             // reuse create_item path via direct call with synthesized args
             let mut new_args = args.clone();
-            if new_args.get("title").is_none() {
-                let title = if let Ok(u) = url::Url::parse(&url) {
+            let missing_title = new_args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true);
+            if missing_title {
+                let host = if let Ok(u) = url::Url::parse(&url) {
                     u.host_str()
                         .map(|h| h.trim_start_matches("www.").to_string())
                         .unwrap_or(url.clone())
                 } else {
                     url.clone()
+                };
+                let title = match tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    crate::preview::fetch_page_title(&url, state.config.preview_allow_private),
+                )
+                .await
+                {
+                    Ok(Ok(t)) => t,
+                    _ => host,
                 };
                 new_args["title"] = json!(title);
             }

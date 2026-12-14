@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Item, ItemLink } from './api'
-import { api } from './api'
+import { api, isPreviewableUrl, previewBox } from './api'
 import { ItemCard, ItemDetail } from './components'
 import { Icon } from './icons'
 
@@ -29,17 +29,6 @@ function byFolder(a: Item, b: Item) {
 
 function byTitle(a: Item, b: Item) {
   return a.title.localeCompare(b.title)
-}
-
-/** Place the hover box below the card, above it when there is no room. */
-function previewBox(rect: DOMRect) {
-  const w = 240
-  const h = 150
-  const pad = 8
-  const left = Math.min(Math.max(pad, rect.left), window.innerWidth - w - pad)
-  let top = rect.bottom + 10
-  if (top + h > window.innerHeight - pad) top = Math.max(pad, rect.top - h - 10)
-  return { left, top, width: w, height: h }
 }
 
 export function Library({ items, loading, version, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
@@ -79,7 +68,7 @@ export function Library({ items, loading, version, onOpen, onEdit, onDelete, onT
   }
   const startPreview = (it: Item, rect: DOMRect) => {
     const link = it.links[0]
-    if (!link) return
+    if (!link || !isPreviewableUrl(link.url)) return
     const known = previewSeen.current[it.id]
     setPreview({ id: it.id, linkId: link.id, rect, state: known ?? 'loading' })
     if (known) return

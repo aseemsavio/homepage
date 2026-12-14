@@ -745,15 +745,33 @@ pub async fn h_quick_create(
             .into_response();
     }
     // basic validation: require scheme or host
-    let title = input.title.unwrap_or_else(|| {
-        if let Ok(u) = url::Url::parse(&url) {
-            u.host_str()
-                .map(|h| h.trim_start_matches("www.").to_string())
-                .unwrap_or(url.clone())
-        } else {
-            url.clone()
+    let title = match input
+        .title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
+        Some(t) => t,
+        None => {
+            let host = if let Ok(u) = url::Url::parse(&url) {
+                u.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_string())
+                    .unwrap_or(url.clone())
+            } else {
+                url.clone()
+            };
+            // Bounded best-effort page title fetch; never blocks the fallback
+            // for long and never fails quick create.
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                crate::preview::fetch_page_title(&url, state.config.preview_allow_private),
+            )
+            .await
+            {
+                Ok(Ok(t)) => t,
+                _ => host,
+            }
         }
-    });
+    };
     let ci = CreateItemInput {
         title,
         description: input.description,
@@ -1157,8 +1175,10 @@ pub struct AutocompleteQuery {
 
 /// Largest ranked window the paginated API can walk. Ten pages of 50.
 pub const SEARCH_MAX_CANDIDATES: usize = 500;
-/// Default and maximum page size.
-pub const SEARCH_PAGE_SIZE: usize = 50;
+/// Default page size for search results.
+pub const SEARCH_DEFAULT_PAGE_SIZE: usize = 10;
+/// Maximum accepted page size override for additive API compatibility.
+pub const SEARCH_MAX_PAGE_SIZE: usize = 50;
 /// Maximum number of results returned by the MCP tool.
 pub const SEARCH_LIMIT: usize = 50;
 
@@ -1304,8 +1324,8 @@ pub async fn h_search(
             .into_response();
     }
     let page = q.page.unwrap_or(1) as usize;
-    let page_size =
-        (q.page_size.unwrap_or(SEARCH_PAGE_SIZE as u32) as usize).clamp(1, SEARCH_PAGE_SIZE);
+    let page_size = (q.page_size.unwrap_or(SEARCH_DEFAULT_PAGE_SIZE as u32) as usize)
+        .clamp(1, SEARCH_MAX_PAGE_SIZE);
     if page == 0 || (page - 1).saturating_mul(page_size) >= SEARCH_MAX_CANDIDATES {
         return (
             StatusCode::BAD_REQUEST,
@@ -1408,6 +1428,32 @@ pub async fn h_autocomplete(
     Json(serde_json::json!({"suggestions": suggestions}))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LinkTitleQuery {
+    pub url: String,
+}
+
+/// Best-effort page title for the add-link UI. Uses the same guarded,
+/// SSRF-safe fetch path as previews and never logs the URL or response.
+pub async fn h_link_title(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<AuthUser>,
+    Query(q): Query<LinkTitleQuery>,
+) -> impl IntoResponse {
+    let url = normalize_url(&q.url);
+    if url.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "url required"})),
+        )
+            .into_response();
+    }
+    match crate::preview::fetch_page_title(&url, state.config.preview_allow_private).await {
+        Ok(title) => Json(serde_json::json!({"title": title})).into_response(),
+        Err(_) => Json(serde_json::json!({"title": null})).into_response(),
+    }
+}
+
 pub async fn h_me(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -1428,6 +1474,7 @@ pub async fn h_me(
     .await
     .ok()
     .flatten();
+    let imp_enabled = state.config.impersonation_enabled;
     let (id, email, name, avatar, is_admin, can_imp) = match u {
         Some(r) => {
             let adm = auth.is_admin || r.is_admin;
@@ -1437,7 +1484,7 @@ pub async fn h_me(
                 r.display_name,
                 r.avatar_url,
                 adm,
-                adm,
+                adm && imp_enabled,
             )
         }
         None => (
@@ -1446,7 +1493,7 @@ pub async fn h_me(
             auth.display_name.clone(),
             None,
             auth.is_admin,
-            auth.is_admin,
+            auth.is_admin && imp_enabled,
         ),
     };
     Json(
@@ -1515,6 +1562,13 @@ pub async fn h_users(
     Extension(auth): Extension<AuthUser>,
     Query(q): Query<UsersQuery>,
 ) -> impl IntoResponse {
+    if !state.config.impersonation_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"impersonation disabled"})),
+        )
+            .into_response();
+    }
     if !auth.is_admin && !auth.can_impersonate {
         return (
             StatusCode::FORBIDDEN,

@@ -20,22 +20,24 @@ function useTheme() {
 }
 
 function useRoute() {
-  const [path, setPath] = useState(() => window.location.pathname)
+  const [loc, setLoc] = useState(() => ({ path: window.location.pathname, seq: 0 }))
   useEffect(() => {
-    const onPop = () => setPath(window.location.pathname)
+    const onPop = () => setLoc(l => ({ ...l, path: window.location.pathname }))
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
   const go = useCallback((to: string) => {
-    if (to !== window.location.pathname) window.history.pushState({}, '', to)
-    setPath(to)
+    const current = window.location.pathname + window.location.search
+    if (to !== current) window.history.pushState({}, '', to)
+    const path = new URL(to, window.location.origin).pathname
+    setLoc(l => ({ path, seq: l.seq + 1 }))
   }, [])
-  return { path, go }
+  return { path: loc.path, navSignal: loc.seq, go }
 }
 
 export default function App() {
   const [theme, setTheme] = useTheme()
-  const { path, go } = useRoute()
+  const { path, navSignal, go } = useRoute()
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [items, setItems] = useState<Item[]>([])
@@ -328,6 +330,7 @@ export default function App() {
           onToggleFav={toggleFav}
           onCopy={copyItem}
           onActiveChange={setSearchOpen}
+          navSignal={navSignal}
         />
       )}
 

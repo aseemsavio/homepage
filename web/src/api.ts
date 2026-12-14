@@ -43,6 +43,7 @@ export const api = {
   tags: () => req<{tags: Tag[]}>('/api/tags'),
   createTag: (name: string) => req<{tags: Tag[]; created: boolean}>('/api/tags', { method: 'POST', body: JSON.stringify({ name }) }),
   search: (q: string, page = 1, signal?: AbortSignal) => req<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&page=${page}`, signal ? { signal } : undefined),
+  linkTitle: (url: string, signal?: AbortSignal) => req<{ title: string | null }>(`/api/link-title?url=${encodeURIComponent(url)}`, signal ? { signal } : undefined),
   suggest: (kind: string, q: string, signal?: AbortSignal) => req<{suggestions: string[]}>(`/api/autocomplete?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`, signal ? { signal } : undefined),
   recent: () => req<RecentGroups>('/api/recent'),
   recordRecent: (item_id: string, link_id: string) => req<{ok: boolean}>('/api/recent', { method: 'POST', body: JSON.stringify({ item_id, link_id }) }),
@@ -56,6 +57,22 @@ export const api = {
 export function hostOf(u: string) { try { return new URL(u).hostname.replace(/^www\./,'') } catch { return u } }
 export function favTitle(u: string) { try { return new URL(u).hostname.replace(/^www\./,'') } catch { return u.slice(0,48) } }
 export function detectType(url: string) { try { const u = new URL(url); const segs = u.pathname.split('/').filter(Boolean); return segs.length <= 1 ? 'app' : 'link' } catch { return 'app' } }
+
+/** Only http(s) links can have a server-side page preview. */
+export function isPreviewableUrl(url: string | undefined) {
+  return !!url && /^https?:\/\//i.test(url.trim())
+}
+
+/** Place the hover preview box below the target, or above when there is no room. */
+export function previewBox(rect: DOMRect) {
+  const w = 240
+  const h = 150
+  const pad = 8
+  const left = Math.min(Math.max(pad, rect.left), window.innerWidth - w - pad)
+  let top = rect.bottom + 10
+  if (top + h > window.innerHeight - pad) top = Math.max(pad, rect.top - h - 10)
+  return { left, top, width: w, height: h }
+}
 
 export function normalizeUrl(raw: string) {
   const s = raw.trim()

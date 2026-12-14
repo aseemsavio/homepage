@@ -36,6 +36,7 @@ production. Production startup rejects placeholder `SESSION_SECRET` and
 | `SESSION_SECRET` | falls back to `OIDC_CLIENT_SECRET`, then a dev placeholder | Signs session cookies and bridge JWTs. Set a long random value (>= 16 chars, use `openssl rand -hex 32`) in production |
 | `COOKIE_SECURE` | `true` when `PUBLIC_ORIGIN` is HTTPS, else `false` | `Secure` cookie flag. When true, cookies use the `__Host-` prefix. HTTPS + `false` fails startup |
 | `ADMIN_EMAILS` | *(none)* | Comma-separated admin emails (case-insensitive) |
+| `IMPERSONATION_ENABLED` | `false` | Opt in to admin impersonation (`X-Impersonate-*` headers, `/api/users`, the `/admin` Users page). When false it is disabled for everyone, headers are ignored, and `/api/users` returns 403 |
 
 Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
 
@@ -44,7 +45,7 @@ Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
 | Variable | Default | Purpose |
 |---|---|---|
 | `OAUTH_ALLOWED_REDIRECT_ORIGINS` | *(none)* | Comma-separated extra redirect origins (e.g. `https://cursor.example.com`) allowed at dynamic registration. Loopback and custom schemes are always allowed, as is Claude's fixed callback `https://claude.ai/api/mcp/auth_callback`; other public redirects are rejected |
-| `PREVIEW_ALLOW_PRIVATE` | `false` | Allow OpenGraph thumbnail fetches to reach loopback, RFC1918, link-local and cloud metadata addresses, so LAN links can have previews. Leave off on an internet-facing instance: previews fetch user-supplied URLs server-side |
+| `PREVIEW_ALLOW_PRIVATE` | `false` | Allow OpenGraph thumbnail and page-title fetches to reach loopback, RFC1918, link-local and cloud metadata addresses, so LAN links can have previews. Leave off on an internet-facing instance: previews fetch user-supplied URLs server-side |
 
 Hosted clients with a per-account callback (Gemini) do not need an env var:
 register the exact URI once with `linq oauth-client add` (see

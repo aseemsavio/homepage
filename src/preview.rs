@@ -236,6 +236,128 @@ pub fn find_og_image(html: &str) -> Option<String> {
     None
 }
 
+fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    h.windows(n.len()).position(|w| {
+        w.iter()
+            .zip(n.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    })
+}
+
+fn decode_html_entities(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp + 1..];
+        let Some(semi) = tail.find(';').filter(|i| *i <= 12) else {
+            out.push('&');
+            rest = tail;
+            continue;
+        };
+        let entity = &tail[..semi];
+        let decoded = match entity {
+            "amp" | "AMP" => Some('&'),
+            "lt" | "LT" => Some('<'),
+            "gt" | "GT" => Some('>'),
+            "quot" | "QUOT" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        if let Some(c) = decoded {
+            out.push(c);
+            rest = &tail[semi + 1..];
+        } else {
+            out.push('&');
+            rest = &rest[amp + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn clean_title(raw: &str) -> Option<String> {
+    let decoded = decode_html_entities(raw);
+    let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let clipped: String = collapsed.chars().take(300).collect();
+    Some(clipped.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn find_meta_title(html: &str) -> Option<String> {
+    let mut idx = 0usize;
+    while let Some(rel) = find_ci(&html[idx..], "<meta") {
+        let start = idx + rel;
+        let end = match find_ci(&html[start..], ">") {
+            Some(e) => (start + e).min(html.len()),
+            None => html.len(),
+        };
+        if start >= html.len() || end > html.len() {
+            break;
+        }
+        let tag = &html[start..end];
+        let attrs = parse_attrs(tag);
+        let key = attrs
+            .iter()
+            .find(|(k, _)| k == "property" || k == "name")
+            .map(|(_, v)| v.trim().to_lowercase());
+        if let Some(k) = key {
+            if k == "og:title" || k == "twitter:title" {
+                if let Some((_, v)) = attrs.iter().find(|(a, _)| a == "content") {
+                    if let Some(title) = clean_title(v) {
+                        return Some(title);
+                    }
+                }
+            }
+        }
+        idx = end.max(start + 1);
+    }
+    None
+}
+
+fn find_html_title(html: &str) -> Option<String> {
+    let start = find_ci(html, "<title")?;
+    let open_end = find_ci(&html[start..], ">")? + start;
+    let body_start = open_end + 1;
+    let close = find_ci(&html[body_start..], "</title")? + body_start;
+    clean_title(&html[body_start..close])
+}
+
+/// Extract a human page title: OpenGraph/Twitter title first, then `<title>`.
+pub fn find_page_title(html: &str) -> Option<String> {
+    find_meta_title(html).or_else(|| find_html_title(html))
+}
+
+/// Fetch a page's title over the same guarded, pinned, capped path as previews.
+pub async fn fetch_page_title(page_url: &str, allow_private: bool) -> Result<String, &'static str> {
+    let url = url::Url::parse(page_url.trim()).map_err(|_| "invalid url")?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials in url");
+    }
+    let (content_type, body) = get_capped(&url, allow_private, MAX_HTML).await?;
+    if !content_type.to_ascii_lowercase().contains("html") {
+        return Err("not html");
+    }
+    let html = String::from_utf8_lossy(&body);
+    find_page_title(&html).ok_or("no title")
+}
+
 fn image_type_ok(content_type: &str) -> bool {
     let ct = content_type.to_ascii_lowercase();
     // SVG is excluded on purpose: it can carry script, and only raster images
@@ -322,5 +444,25 @@ mod tests {
         assert!(!image_type_ok("image/svg+xml"));
         assert!(image_type_ok("image/png; charset=binary"));
         assert!(!image_type_ok("text/html"));
+    }
+
+    #[test]
+    fn page_titles_prefer_open_graph_and_decode_entities() {
+        let html = r#"
+            <html><head>
+            <title>  Plain &amp; Simple   Page </title>
+            <meta content="OG &quot;Title&quot;" property="og:title">
+            </head></html>"#;
+        assert_eq!(find_page_title(html).as_deref(), Some("OG \"Title\""));
+        let plain = "<html><head><title>  A &amp; B\n  page </title></head></html>";
+        assert_eq!(find_page_title(plain).as_deref(), Some("A & B page"));
+        let twitter = r#"<meta name="twitter:title" content="Twitter &#39;title&#39;">"#;
+        assert_eq!(find_page_title(twitter).as_deref(), Some("Twitter 'title'"));
+        assert_eq!(find_page_title("<html><body>none</body></html>"), None);
+        assert_eq!(
+            find_page_title("<title>Fallback</title><meta property=\"og:title\" content=\"\">")
+                .as_deref(),
+            Some("Fallback")
+        );
     }
 }

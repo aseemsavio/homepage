@@ -29,16 +29,19 @@ verified (`email_verified`) unless you explicitly set
 | Role | How granted | Powers |
 |---|---|---|
 | User | Any verified OIDC login | Own items, folders, tags, recents. Search, add, edit, delete. |
-| Admin | Email in `ADMIN_EMAILS`, **or** an exact role match in `OIDC_ADMIN_ROLES` (default `admin`) from token claims (`roles`, `groups`, `permissions`, Zitadel project roles) | Everything a user can, plus the `/admin` users page and impersonation. |
+| Admin | Email in `ADMIN_EMAILS`, **or** an exact role match in `OIDC_ADMIN_ROLES` (default `admin`) from token claims (`roles`, `groups`, `permissions`, Zitadel project roles) | Everything a user can, plus the `/admin` users page and (when `IMPERSONATION_ENABLED=true`) impersonation. |
 
 Notes:
 
 - Role checks are **exact**. A role substring or a group named `administrator`
   does not grant admin. This is deliberate.
-- **Impersonation** (admin only): from `/admin`, pick a user. The banner shows
-  who you are acting as; **Exit** ends it. Start/stop are audit-logged with
-  actor, target, timestamp and request ID. Non-admins get `403` on
-  `/api/users` and impersonation headers from them are ignored.
+- **Impersonation** is opt-in via `IMPERSONATION_ENABLED=true` (default
+  `false`). When enabled (admin only): from `/admin`, pick a user. The banner
+  shows who you are acting as; **Exit** ends it. Start/stop are audit-logged
+  with actor, target, timestamp and request ID. Non-admins get `403` on
+  `/api/users` and impersonation headers from them are ignored. When disabled,
+  impersonation headers are ignored for everyone, `/api/users` returns `403`,
+  `/api/me` reports `can_impersonate: false`, and the Users page/menu is hidden.
 - `DISABLE_AUTH=true` creates a local dev user and is for smoke tests only.
   It is the only auth bypass. Never enable it in production.
 

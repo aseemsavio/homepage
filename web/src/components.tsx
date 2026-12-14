@@ -494,7 +494,15 @@ export function AddWizard({ onClose, onCreated, initialUrl, onToast }: {
   const urlRef = useRef<HTMLInputElement | null>(null)
   const titleRef = useRef<HTMLInputElement | null>(null)
   const sheetRef = useRef<HTMLDivElement | null>(null)
+  const titleReq = useRef<AbortController | null>(null)
+  const titleTimer = useRef<number | undefined>(undefined)
+  const titleEdited = useRef(false)
+  const titleUrl = useRef('')
   useEffect(() => { urlRef.current?.focus() }, [])
+  useEffect(() => () => {
+    titleReq.current?.abort()
+    if (titleTimer.current) window.clearTimeout(titleTimer.current)
+  }, [])
   useEffect(() => {
     if (step === 1) {
       const el = titleRef.current
@@ -513,9 +521,27 @@ export function AddWizard({ onClose, onCreated, initialUrl, onToast }: {
     const norm = normalizeUrl(raw)
     try { new URL(norm) } catch { setErr('Invalid link'); return }
     setUrl(norm)
-    if (!title.trim()) setTitle(hostOf(norm))
+    if (titleUrl.current !== norm) {
+      titleUrl.current = norm
+      titleEdited.current = false
+    }
+    if (!titleEdited.current || !title.trim()) setTitle(hostOf(norm))
     if (icon === 'globe') setIcon(guessIcon(norm))
     setStep(1)
+    // Best-effort page title fetch. The hostname is shown immediately and the
+    // title updates only if the user has not already typed their own.
+    titleReq.current?.abort()
+    if (titleTimer.current) window.clearTimeout(titleTimer.current)
+    const ctrl = new AbortController()
+    titleReq.current = ctrl
+    titleTimer.current = window.setTimeout(() => ctrl.abort(), 5500)
+    api.linkTitle(norm, ctrl.signal)
+      .then(r => {
+        if (ctrl.signal.aborted || titleEdited.current) return
+        if (r.title) setTitle(r.title)
+      })
+      .catch(() => {})
+      .finally(() => { if (titleTimer.current) window.clearTimeout(titleTimer.current) })
   }
 
   const create = async () => {
@@ -575,7 +601,7 @@ export function AddWizard({ onClose, onCreated, initialUrl, onToast }: {
                   ref={titleRef}
                   className="inp"
                   value={title}
-                  onChange={e => setTitle(e.target.value)}
+                  onChange={e => { titleEdited.current = true; setTitle(e.target.value) }}
                   onKeyDown={e => e.key === 'Enter' && create()}
                   aria-label="Title"
                   placeholder="Name"
@@ -647,9 +673,42 @@ export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
   const [linkErr, setLinkErr] = useState('')
   const [askDelete, setAskDelete] = useState(false)
   const urlRef = useRef<HTMLInputElement | null>(null)
+  const labelReq = useRef<AbortController | null>(null)
+  const labelTimer = useRef<number | undefined>(undefined)
+  const labelEdited = useRef(false)
   const parse = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean)
 
   useEffect(() => { if (addOpen) urlRef.current?.focus() }, [addOpen])
+
+  // When adding another link to an existing item, pre-fill the label from the
+  // page title after a short pause, only while the user has not typed a label.
+  useEffect(() => {
+    if (!addOpen) {
+      labelReq.current?.abort()
+      if (labelTimer.current) window.clearTimeout(labelTimer.current)
+      return
+    }
+    const raw = newUrl.trim()
+    if (!raw || labelEdited.current || newLabel.trim()) return
+    let norm = ''
+    try { norm = normalizeUrl(raw); new URL(norm) } catch { return }
+    labelReq.current?.abort()
+    if (labelTimer.current) window.clearTimeout(labelTimer.current)
+    const ctrl = new AbortController()
+    labelReq.current = ctrl
+    labelTimer.current = window.setTimeout(() => {
+      api.linkTitle(norm, ctrl.signal)
+        .then(r => {
+          if (ctrl.signal.aborted || labelEdited.current) return
+          if (r.title) setNewLabel(prev => prev.trim() ? prev : r.title!)
+        })
+        .catch(() => {})
+    }, 450)
+    return () => {
+      if (labelTimer.current) window.clearTimeout(labelTimer.current)
+      ctrl.abort()
+    }
+  }, [addOpen, newUrl, newLabel])
 
   const save = async () => {
     setBusy(true)
@@ -663,6 +722,9 @@ export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
   }
 
   const closeAdd = () => {
+    labelReq.current?.abort()
+    if (labelTimer.current) window.clearTimeout(labelTimer.current)
+    labelEdited.current = false
     setAddOpen(false); setNewUrl(''); setNewLabel(''); setNewTags(''); setLinkErr('')
   }
 
@@ -784,7 +846,13 @@ export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
                   <button className="btn primary" onClick={addLink} disabled={adding || !newUrl.trim()}>{adding ? 'Adding' : 'Add'}</button>
                 </div>
                 <div className="pair">
-                  <input className="inp" value={newLabel} onChange={e => setNewLabel(e.target.value)} aria-label="Link label" placeholder="Label" />
+                  <input
+                    className="inp"
+                    value={newLabel}
+                    onChange={e => { labelEdited.current = true; setNewLabel(e.target.value) }}
+                    aria-label="Link label"
+                    placeholder="Label"
+                  />
                   <input className="inp" value={newTags} onChange={e => setNewTags(e.target.value)} aria-label="Link tags" placeholder="Tags" />
                 </div>
               </div>

@@ -7,7 +7,7 @@ Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
 
 ```
 GET    /api/me                                   # current/effective user, impersonation state
-GET    /api/users?q=                             # admin only (403 otherwise)
+GET    /api/users?q=                             # admin only when IMPERSONATION_ENABLED=true (403 otherwise)
 GET    /api/items?folder=&type=app|link&tag=&favorite=
 GET    /api/version                               # running build: {version, repo, git_sha?}
 GET    /api/items/{id}
@@ -21,7 +21,8 @@ GET    /api/folders  POST /api/folders  DELETE /api/folders/{id}   # Home folder
 GET    /api/tags     POST /api/tags      # response includes created: true|false
 GET    /api/recent                       # UI only: 3 most used + 2 last used items (all their links)
 POST   /api/recent                       {item_id, link_id}
-GET    /api/search?q=&page=1&page_size=50 # typo-tolerant, all fields, paginated
+GET    /api/search?q=&page=1&page_size=10 # typo-tolerant, all fields, paginated (page_size max 50)
+GET    /api/link-title?url=                      # best-effort page title for the add-link UI (guarded, SSRF-safe)
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
 POST   /api/items/{id}/links/{link_id}/preview   # fetch + cache the OpenGraph thumbnail (hover on a card, desktop)
 GET    /api/items/{id}/links/{link_id}/preview   # cached thumbnail bytes, served by linq (404 when none)
@@ -36,14 +37,17 @@ URLs are normalized on every write (IP/localhost/IPv6 to `http://`, else
 ### Search pagination
 
 `GET /api/search` accepts `q`, `page` (default 1), and `page_size` (default
-and maximum 50). It returns `{query, page, page_size, total, total_capped,
-count, has_more, items}`. The ranked window is capped at 500 hits, so a capped
+10, maximum 50). It returns `{query, page, page_size, total, total_capped,
+count, has_more, items}`. The ranked page is capped at 500 hits, so a capped
 response reports `total_capped: true` and the UI shows `500+`. Blank `q`,
 `page < 1`, or a page past the window return `400`. Responses carry
 `Cache-Control: private, no-store`.
 
-Impersonation: admins send `X-Impersonate-Email` (or `-Sub`, `-User-Id`);
-the `/admin` Users page does this from the UI with a banner and Exit.
+Impersonation: off by default. When `IMPERSONATION_ENABLED=true`, admins send
+`X-Impersonate-Email` (or `-Sub`, `-User-Id`); the `/admin` Users page does
+this from the UI with a banner and Exit. When off, impersonation headers are
+ignored, `/api/users` returns `403`, and `/api/me` reports
+`can_impersonate: false`.
 
 ## MCP (`POST /mcp`, Streamable HTTP)
 

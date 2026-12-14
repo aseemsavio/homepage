@@ -153,6 +153,9 @@ def main():
     # Search typo tolerance across fields
     st, _, found = c.json("GET", "/api/search?q=" + urllib.parse.quote("Smok IP Ap"))
     check("typo search finds item", st == 200 and any(r["item"]["id"] == item_id for r in found.get("items", [])), json.dumps(found)[:200])
+    check("search default page_size 10", found.get("page_size") == 10, str(found.get("page_size")))
+    st, _, found_override = c.json("GET", "/api/search?q=" + urllib.parse.quote("Smok IP Ap") + "&page_size=25")
+    check("search page_size override works", st == 200 and found_override.get("page_size") == 25, str(found_override.get("page_size")))
 
     # Recent grouping: record usages, assert <=3 frequent + <=2 recent and disjoint
     if item_id and links:
@@ -238,7 +241,14 @@ def main():
         st, _, init2 = mcp(c, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}, token=token, rpc_id=9)
         check("mcp with bridge token", st == 200 and init2.get("result", {}).get("serverInfo", {}).get("name") == "linq")
 
-    # Scoped access via impersonation (only when a second user exists in the DB)
+    # Impersonation is off by default; scoped check runs only when enabled and a second user exists.
+    st, _, me = c.json("GET", "/api/me")
+    if me.get("user", {}).get("can_impersonate"):
+        print("INFO  impersonation enabled on this instance")
+    else:
+        check("impersonation default off", st == 200 and me.get("user", {}).get("can_impersonate") is False)
+        st_u, _, _ = c.json("GET", "/api/users")
+        check("/api/users 403 when impersonation off", st_u == 403, str(st_u))
     st, _, users = c.json("GET", "/api/users?q=admin@")
     others = [u for u in users.get("users", []) if u.get("email") and u.get("email") != "dev@localhost"]
     if others:

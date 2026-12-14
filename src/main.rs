@@ -259,8 +259,9 @@ async fn apply_impersonation(
     let (is_admin_db, _can_imp_db, disp_db) = row.unwrap_or((false, false, None));
     let is_admin_email = cfg.is_admin_email(email);
     let is_admin = is_admin_db || is_admin_email;
-    // Impersonation is an admin capability only (no sticky non-admin grants).
-    let can_imp = is_admin;
+    // Impersonation is an admin capability only (no sticky non-admin grants)
+    // and the whole feature is opt-in via IMPERSONATION_ENABLED.
+    let can_imp = is_admin && cfg.impersonation_enabled;
     let display_name = display_name.or(disp_db);
     let imp_sub = headers
         .get("x-impersonate-sub")
@@ -2225,6 +2226,7 @@ async fn main() {
         .route("/api/tags", get(api::h_list_tags).post(api::h_create_tag))
         .route("/api/recent", get(api::h_recent).post(api::h_record_recent))
         .route("/api/search", get(api::h_search))
+        .route("/api/link-title", get(api::h_link_title))
         .route("/api/autocomplete", get(api::h_autocomplete))
         .route("/api/stats", get(api::h_stats))
         .route("/api/version", get(api::h_version))

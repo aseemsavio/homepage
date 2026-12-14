@@ -46,6 +46,8 @@ test('search submits, tolerates typos, and opens the active result', async ({ pa
   await expect.poll(async () => await page.evaluate(() => (window as any).__opened.length)).toBe(1);
   const opened = await page.evaluate(() => (window as any).__opened);
   expect(opened[0]).toContain('plex.example.com');
+  await expect(page).toHaveURL(BASE.replace(/\/$/, '') + '/');
+  await expect(page.locator('.search-sheet')).toHaveCount(0);
 });
 
 test('a pasted link opens the create flow instead of searching', async ({ page }) => {
@@ -75,18 +77,24 @@ test('a domain offers create and can still search instead', async ({ page }) => 
   await expect(page.locator('.search-sheet-title')).toContainText('result');
 });
 
-test('search pages in pages of 50', async ({ page, request }) => {
+test('search pages in pages of 10 and syncs the URL', async ({ page, request }) => {
   const r = await request.get(BASE + '/api/search?q=a&page=1');
   const j = await r.json();
-  test.skip(j.total <= 50, 'not enough matching items to paginate');
+  expect(j.page_size).toBe(10);
+  test.skip(j.total <= 10, 'not enough matching items to paginate');
   await page.goto('/');
   const box = page.getByLabel('Search apps and links');
   await box.fill('a');
   await box.press('Enter');
-  await expect(page.locator('.result-card')).toHaveCount(50);
+  await expect(page.locator('.result-card')).toHaveCount(10);
+  await expect(page).toHaveURL(/[?&]q=a/);
   await page.locator('.search-pager-btn', { hasText: '2' }).click();
   await expect(page.locator('.search-sheet-page')).toContainText('2 /');
   await expect(page.locator('.result-card').first()).toBeVisible();
+  await expect(page).toHaveURL(/[?&]page=2/);
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(BASE.replace(/\/$/, '') + '/');
+  await expect(page.locator('.search-sheet')).toHaveCount(0);
 });
 
 test('add flow normalizes IP and domain URLs, creates folder and tag with toast', async ({ page }) => {
@@ -157,7 +165,14 @@ test('recents appear as jump back in chips', async ({ page }) => {
   expect(n).toBeLessThanOrEqual(5);
 });
 
-test('admin users page, search and impersonation banner with exit', async ({ page }) => {
+test('admin users page only when impersonation is enabled', async ({ page }) => {
+  const me = await (await page.request.get(BASE + '/api/me')).json();
+  if (!me.user?.can_impersonate) {
+    await page.goto('/admin');
+    await expect(page.getByLabel('Search apps and links')).toBeVisible();
+    await expect(page.getByLabel('Search users')).toHaveCount(0);
+    return;
+  }
   await page.goto('/admin');
   await expect(page.getByLabel('Search users')).toBeVisible();
   await page.getByLabel('Search users').fill('admin@');

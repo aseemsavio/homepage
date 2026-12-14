@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { api, linkDraft, type Item, type ItemLink, type RecentGroups, type SearchResponse } from './api'
+import { api, isPreviewableUrl, linkDraft, previewBox, type Item, type ItemLink, type RecentGroups, type SearchResponse } from './api'
 import { Icon } from './icons'
 import { ConfirmDialog, ItemDetail } from './components'
 
@@ -14,6 +14,32 @@ type Props = {
   onToggleFav: (it: Item) => void
   onCopy: (it: Item) => void
   onActiveChange?: (active: boolean) => void
+  /** Incremented by the shell when the user navigates home while already on `/`. */
+  navSignal?: number
+}
+
+const RECENT_LABEL_MAX = 32
+function recentLabel(title: string) {
+  return title.length > RECENT_LABEL_MAX ? `${title.slice(0, RECENT_LABEL_MAX - 1).trimEnd()}…` : title
+}
+
+function readSearchUrl(): { term: string; page: number } {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const term = (params.get('q') || '').trim()
+    const rawPage = Number(params.get('page') || '1')
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1
+    return { term, page }
+  } catch {
+    return { term: '', page: 1 }
+  }
+}
+
+function searchUrl(term: string, page = 1) {
+  const params = new URLSearchParams()
+  params.set('q', term)
+  if (page > 1) params.set('page', String(page))
+  return `/?${params.toString()}`
 }
 
 function pageList(page: number, pages: number): (number | 'gap')[] {
@@ -28,7 +54,7 @@ function pageList(page: number, pages: number): (number | 'gap')[] {
   return out
 }
 
-function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCopy, onMenu }: {
+function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCopy, onMenu, onPreview, onPreviewEnd }: {
   hit: { score: number; item: Item }
   index: number
   active: boolean
@@ -37,15 +63,30 @@ function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCop
   onToggleFav: (it: Item) => void
   onCopy: (it: Item) => void
   onMenu: (e: React.MouseEvent<HTMLButtonElement>, it: Item) => void
+  onPreview?: (it: Item, rect: DOMRect) => void
+  onPreviewEnd?: () => void
 }) {
   const it = hit.item
+  const previewTimer = useRef<number | undefined>(undefined)
+  const startPreview = (e: React.MouseEvent<HTMLElement>) => {
+    if (!onPreview) return
+    if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return
+    const el = e.currentTarget
+    window.clearTimeout(previewTimer.current)
+    previewTimer.current = window.setTimeout(() => onPreview(it, el.getBoundingClientRect()), 350)
+  }
+  const stopPreview = () => {
+    window.clearTimeout(previewTimer.current)
+    onPreviewEnd?.()
+  }
   return (
     <article
       className={`result-card type-${it.type} ${active ? 'active' : ''}`}
       data-index={index}
       role="listitem"
       style={{ animationDelay: `${Math.min(index, 12) * 18}ms` }}
-      onMouseEnter={() => onActivate(index)}
+      onMouseEnter={e => { onActivate(index); startPreview(e) }}
+      onMouseLeave={stopPreview}
     >
       <button className="result-open" onClick={() => onOpen(it)} title={it.links[0]?.url || it.title}>
         <span className="result-glyph"><Icon name={it.icon} size={18} /></span>
@@ -78,7 +119,7 @@ function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCop
 }
 
 export function SearchStage({
-  recent, inputRef, onOpen, onAdd, onEdit, onDelete, onToggleFav, onCopy, onActiveChange,
+  recent, inputRef, onOpen, onAdd, onEdit, onDelete, onToggleFav, onCopy, onActiveChange, navSignal = 0,
 }: Props) {
   const [q, setQ] = useState('')
   const [submitted, setSubmitted] = useState('')
@@ -93,6 +134,7 @@ export function SearchStage({
   const [detail, setDetail] = useState<Item | null>(null)
   const [menu, setMenu] = useState<{ item: Item; x: number; y: number } | null>(null)
   const [askDelete, setAskDelete] = useState<Item | null>(null)
+  const [preview, setPreview] = useState<{ id: string; linkId: string; rect: DOMRect; state: 'loading' | 'ok' | 'none' } | null>(null)
   const draft = useMemo(() => linkDraft(q), [q])
 
   const localRef = useRef<HTMLInputElement | null>(null)
@@ -100,6 +142,9 @@ export function SearchStage({
   const sheetRef = useRef<HTMLElement | null>(null)
   const ctrlRef = useRef<AbortController | null>(null)
   const closeTimer = useRef<number | undefined>(undefined)
+  const previewSeen = useRef<Record<string, 'ok' | 'none'>>({})
+  const previewToken = useRef(0)
+  const lastNav = useRef(navSignal)
 
   const bindRef = (el: HTMLInputElement | null) => {
     localRef.current = el
@@ -127,13 +172,90 @@ export function SearchStage({
       })
   }, [])
 
+  const clearSearchUrl = useCallback(() => {
+    if (window.location.pathname === '/' && window.location.search) {
+      window.history.replaceState({}, '', '/')
+    }
+  }, [])
+
+  const endPreview = useCallback(() => {
+    previewToken.current++
+    setPreview(null)
+  }, [])
+
+  const resetAll = useCallback(() => {
+    ctrlRef.current?.abort()
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
+    previewToken.current++
+    setPreview(null)
+    setOpen(false)
+    setClosing(false)
+    setActive(-1)
+    setMenu(null)
+    setDetail(null)
+    setAskDelete(null)
+    setSubmitted('')
+    setData(null)
+    setPage(1)
+    setQ('')
+    setLoading(false)
+    setError('')
+  }, [])
+
+  const searchTerm = useCallback((term: string, nextPage = 1, fromUrl = false) => {
+    if (!fromUrl) {
+      const next = searchUrl(term, nextPage)
+      const current = window.location.pathname + window.location.search
+      if (window.location.pathname === '/' && current !== next) {
+        window.history.pushState({}, '', next)
+      }
+    }
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
+    previewToken.current++
+    setPreview(null)
+    setClosing(false)
+    setOpen(true)
+    setSubmitted(term)
+    setPage(nextPage)
+    setData(null)
+    setActive(-1)
+    run(term, nextPage)
+  }, [run])
+
   useEffect(() => () => {
     ctrlRef.current?.abort()
     if (closeTimer.current) window.clearTimeout(closeTimer.current)
+    previewToken.current++
   }, [])
 
   useEffect(() => { onActiveChange?.(open) }, [open, onActiveChange])
   useEffect(() => () => { onActiveChange?.(false) }, [onActiveChange])
+
+  // Restore/clear search from the URL on mount and on browser back/forward.
+  useEffect(() => {
+    const applyLocation = () => {
+      if (window.location.pathname !== '/') return
+      const { term, page: urlPage } = readSearchUrl()
+      if (term) {
+        setQ(term)
+        searchTerm(term, urlPage, true)
+      } else {
+        resetAll()
+      }
+    }
+    applyLocation()
+    window.addEventListener('popstate', applyLocation)
+    return () => window.removeEventListener('popstate', applyLocation)
+  }, [searchTerm, resetAll])
+
+  // Brand/home click or keyboard shortcut while already on `/` resets search.
+  useEffect(() => {
+    if (lastNav.current === navSignal) return
+    lastNav.current = navSignal
+    resetAll()
+    clearSearchUrl()
+    localRef.current?.focus()
+  }, [navSignal, resetAll, clearSearchUrl])
 
   useEffect(() => {
     if (active < 0) return
@@ -148,20 +270,54 @@ export function SearchStage({
     return () => window.removeEventListener('resize', close)
   }, [menu])
 
+  const startPreview = (it: Item, rect: DOMRect) => {
+    const link = it.links[0]
+    if (!link || !isPreviewableUrl(link.url)) return
+    const known = previewSeen.current[it.id]
+    setPreview({ id: it.id, linkId: link.id, rect, state: known ?? 'loading' })
+    if (known) return
+    const token = ++previewToken.current
+    api.linkPreview(it.id, link.id)
+      .then(r => {
+        const state = r.preview.available ? 'ok' : 'none'
+        previewSeen.current[it.id] = state
+        if (token === previewToken.current) {
+          setPreview(p => (p && p.id === it.id ? { ...p, state } : p))
+        }
+      })
+      .catch(() => {
+        previewSeen.current[it.id] = 'none'
+        if (token === previewToken.current) {
+          setPreview(p => (p && p.id === it.id ? { ...p, state: 'none' } : p))
+        }
+      })
+  }
+
+  // The preview box is anchored to a scrolling sheet, so it goes away on move.
+  useEffect(() => {
+    if (!preview) return
+    const clear = () => { previewToken.current++; setPreview(null) }
+    window.addEventListener('scroll', clear, true)
+    window.addEventListener('resize', clear)
+    return () => {
+      window.removeEventListener('scroll', clear, true)
+      window.removeEventListener('resize', clear)
+    }
+  }, [preview])
+
   const goPage = (p: number) => {
     if (p < 1 || p === page || !submitted) return
-    setPage(p)
-    setData(null)
-    setActive(-1)
     sheetRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
-    run(submitted, p)
+    searchTerm(submitted, p)
   }
 
   const closeSheet = useCallback(() => {
+    clearSearchUrl()
     setOpen(false)
     setClosing(true)
     setActive(-1)
     setMenu(null)
+    endPreview()
     ctrlRef.current?.abort()
     if (closeTimer.current) window.clearTimeout(closeTimer.current)
     closeTimer.current = window.setTimeout(() => {
@@ -173,20 +329,33 @@ export function SearchStage({
       setLoading(false)
       setError('')
     }, 240)
-  }, [])
+  }, [clearSearchUrl, endPreview])
 
-  const searchTerm = (term: string) => {
-    if (closeTimer.current) window.clearTimeout(closeTimer.current)
-    setClosing(false)
-    setOpen(true)
-    setSubmitted(term)
-    setPage(1)
-    setData(null)
-    setActive(-1)
-    run(term, 1)
+  // Escape anywhere in the results view returns to the main palette.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (menu || detail || askDelete) return
+      if (open || closing) {
+        e.preventDefault()
+        closeSheet()
+        localRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, closing, menu, detail, askDelete, closeSheet])
+
+  const openResult = (it: Item, link?: ItemLink) => {
+    clearSearchUrl()
+    endPreview()
+    onOpen(it, link)
+    closeSheet()
   }
 
   const startCreate = (url: string) => {
+    clearSearchUrl()
+    endPreview()
     onAdd(url)
     setQ('')
     if (open || closing) closeSheet()
@@ -209,7 +378,7 @@ export function SearchStage({
   const onInputKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault()
-      if (open) closeSheet()
+      if (open || closing) closeSheet()
       else { setQ(''); localRef.current?.blur() }
       return
     }
@@ -225,7 +394,7 @@ export function SearchStage({
     }
     if (e.key === 'Enter' && active >= 0 && data?.items[active]) {
       e.preventDefault()
-      onOpen(data.items[active].item)
+      openResult(data.items[active].item)
     }
   }
 
@@ -250,6 +419,7 @@ export function SearchStage({
   }
 
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>, it: Item) => {
+    endPreview()
     const r = e.currentTarget.getBoundingClientRect()
     const width = 192
     const height = 238
@@ -267,7 +437,7 @@ export function SearchStage({
 
   const hits = data?.items ?? []
   const total = data?.total ?? 0
-  const pageSize = data?.page_size ?? 50
+  const pageSize = data?.page_size ?? 10
   const pages = Math.max(1, Math.ceil(total / pageSize))
   const totalLabel = data?.total_capped ? `${total}+` : `${total}`
   const scene = useMemo(() => {
@@ -347,9 +517,15 @@ export function SearchStage({
           <div className="idle-recent-head">Jump back in</div>
           <div className="idle-recent-row">
             {recentEntries.map(e => (
-              <button key={e.item.id} className="recent-chip" onClick={() => onOpen(e.item)}>
-                <span className="ri"><Icon name={e.item.icon} size={13} /></span>
-                {e.item.title}
+              <button
+                key={e.item.id}
+                className="recent-chip"
+                onClick={() => onOpen(e.item)}
+                title={e.item.title}
+              >
+                <span className="ri" aria-hidden="true"><Icon name={e.item.icon} size={13} /></span>
+                <span className="recent-label" aria-hidden="true">{recentLabel(e.item.title)}</span>
+                <span className="sr-only">{e.item.title}</span>
               </button>
             ))}
           </div>
@@ -398,7 +574,7 @@ export function SearchStage({
               <div className="search-empty">
                 <span className="empty-orb"><Icon name="search" size={24} /></span>
                 <h3>Nothing for “{submitted}”</h3>
-                <button className="btn primary" onClick={() => onAdd(submitted)}>
+                <button className="btn primary" onClick={() => startCreate(submitted)}>
                   <Icon name="plus" size={15} /> Add link
                 </button>
               </div>
@@ -411,11 +587,13 @@ export function SearchStage({
                       hit={hit}
                       index={i}
                       active={i === active}
-                      onOpen={onOpen}
+                      onOpen={openResult}
                       onActivate={setActive}
                       onToggleFav={toggleFav}
                       onCopy={onCopy}
                       onMenu={openMenu}
+                      onPreview={startPreview}
+                      onPreviewEnd={endPreview}
                     />
                   ))}
                 </div>
@@ -459,6 +637,13 @@ export function SearchStage({
         </section>
       )}
 
+      {preview && preview.state === 'ok' && createPortal(
+        <div className="card-preview" style={previewBox(preview.rect)} aria-hidden="true">
+          <img src={api.linkPreviewUrl(preview.id, preview.linkId)} alt="" />
+        </div>,
+        document.body,
+      )}
+
       {menu && createPortal(
         <>
           <div className="menu-backdrop" onClick={() => setMenu(null)} />
@@ -467,7 +652,7 @@ export function SearchStage({
             style={{ position: 'fixed', left: menu.x, top: menu.y, right: 'auto', width: 192 }}
             role="menu"
           >
-            <button onClick={() => { setMenu(null); onOpen(menu.item) }}>
+            <button onClick={() => { setMenu(null); openResult(menu.item) }}>
               <Icon name="external" size={15} /> Open
             </button>
             <button onClick={() => { setMenu(null); onCopy(menu.item) }}>
@@ -500,8 +685,8 @@ export function SearchStage({
         <ItemDetail
           item={detail}
           onClose={() => setDetail(null)}
-          onOpen={(it) => { setDetail(null); onOpen(it) }}
-          onOpenLink={(it, link) => { setDetail(null); onOpen(it, link) }}
+          onOpen={(it) => { setDetail(null); openResult(it) }}
+          onOpenLink={(it, link) => { setDetail(null); openResult(it, link) }}
           onEdit={(it) => { setDetail(null); onEdit(it) }}
           onDelete={(it) => { setDetail(null); removeHit(it) }}
           onToggleFav={toggleFav}
