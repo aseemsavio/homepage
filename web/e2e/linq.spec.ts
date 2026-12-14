@@ -67,6 +67,8 @@ test('add flow normalizes IP and domain URLs, creates folder and tag with toast'
 test('library tabs and edit links (add and remove)', async ({ page }) => {
   await page.goto(BASE + '/library');
   await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+  // Folders start collapsed, so filter to the seeded folder to reach its card.
+  await page.getByLabel('Filter library').fill(folderName);
   await expect(page.getByText('Plex Media').first()).toBeVisible();
   await page.getByLabel('More').first().click();
   await page.getByRole('button', { name: 'Edit' }).click();

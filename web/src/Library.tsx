@@ -1,10 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { Item, ItemLink } from './api'
 import { api } from './api'
 import { ItemCard, ItemDetail } from './components'
 import { Icon } from './icons'
 
-const SIZES = [12, 24, 48, 0] as const
+const SIZES = [12, 24, 48] as const
 type Size = typeof SIZES[number]
 type Section = 'app' | 'link' | 'fav'
 type Tab = 'all' | Section
@@ -49,6 +49,89 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   // Per-folder override, keyed by folder name. Folders without an entry use the
   // default: first folder rendered on the current page/tab is open.
   const [folderOpen, setFolderOpen] = useState<Record<string, boolean>>({})
+  const pageRef = useRef<HTMLElement | null>(null)
+  const lastFocus = useRef<HTMLElement | null>(null)
+  // Return focus to the card that opened the sheet, so Escape does not drop the
+  // keyboard user back at the top of the page.
+  const openDetail = (it: Item) => {
+    lastFocus.current = document.activeElement as HTMLElement | null
+    setDetail(it)
+  }
+  const closeDetail = () => {
+    setDetail(null)
+    window.requestAnimationFrame(() => {
+      const el = lastFocus.current
+      if (el && document.contains(el)) el.focus()
+    })
+  }
+
+  // Keyboard grid navigation across folder heads and cards. Geometry-based, so
+  // it follows the responsive column count and works across folder boundaries
+  // (and onto a collapsed folder's head, which Enter or Space then expands).
+  const onNavKey = (e: React.KeyboardEvent<HTMLElement>) => {
+    const dir = e.key
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(dir)) return
+    const target = e.target as HTMLElement
+    const from = (target.closest?.('.card-hit, .folder-head') as HTMLElement | null) || null
+    const root = pageRef.current
+    if (!from || !root) return
+    const all = Array.from(root.querySelectorAll<HTMLElement>('.folder-head, .card-hit')).filter(el => {
+      if (el.getClientRects().length === 0) return false
+      return getComputedStyle(el).visibility !== 'hidden'
+    })
+    if (all.length < 2) return
+    const idx = all.indexOf(from)
+    if (idx < 0) return
+    let next: HTMLElement | undefined
+    if (dir === 'Home') {
+      next = all[0]
+    } else if (dir === 'End') {
+      next = all[all.length - 1]
+    } else {
+      const cur = from.getBoundingClientRect()
+      const ccx = cur.left + cur.width / 2
+      const ccy = cur.top + cur.height / 2
+      let best: HTMLElement | undefined
+      let bestScore: [number, number] | null = null
+      for (const el of all) {
+        if (el === from) continue
+        const r = el.getBoundingClientRect()
+        const dx = r.left + r.width / 2 - ccx
+        const dy = r.top + r.height / 2 - ccy
+        let primary: number
+        let orth: number
+        if (dir === 'ArrowDown') {
+          if (r.top < cur.bottom - 4) continue
+          primary = Math.max(0, r.top - cur.bottom)
+          orth = Math.abs(dx)
+        } else if (dir === 'ArrowUp') {
+          if (r.bottom > cur.top + 4) continue
+          primary = Math.max(0, cur.top - r.bottom)
+          orth = Math.abs(dx)
+        } else if (dir === 'ArrowRight') {
+          if (r.left < cur.right - 4) continue
+          primary = Math.max(0, r.left - cur.right)
+          orth = Math.abs(dy)
+        } else {
+          if (r.right > cur.left + 4) continue
+          primary = Math.max(0, cur.left - r.right)
+          orth = Math.abs(dy)
+        }
+        if (!bestScore || primary < bestScore[0] || (primary === bestScore[0] && orth < bestScore[1])) {
+          bestScore = [primary, orth]
+          best = el
+        }
+      }
+      // Left/Right at the end of a row continue in DOM order (next row, next folder).
+      if (!best && dir === 'ArrowRight' && idx + 1 < all.length) best = all[idx + 1]
+      if (!best && dir === 'ArrowLeft' && idx > 0) best = all[idx - 1]
+      next = best
+    }
+    if (!next) return
+    e.preventDefault()
+    next.focus()
+    next.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
 
   const allApps = useMemo(() => items.filter(i => i.type === 'app'), [items])
   const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
@@ -71,13 +154,12 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
 
   const pageSlice = (list: Item[], t: Section) => {
     const size = sizes[t]
-    if (!size) return list
     const start = (pages[t] - 1) * size
     return list.slice(start, start + size)
   }
 
   return (
-    <main className="page">
+    <main className="page" ref={pageRef} onKeyDown={onNavKey}>
       <div className="lib-head">
         <h1 className="lib-title">Library</h1>
         <div className="lib-tools">
@@ -135,7 +217,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
         const list = t === 'app' ? apps : t === 'link' ? links : favs
         if (total === 0 && t !== 'fav') return null
         const size = sizes[t]
-        const totalPages = size ? Math.max(1, Math.ceil(list.length / size)) : 1
+        const totalPages = Math.max(1, Math.ceil(list.length / size))
         if (list.length === 0 && (tab === 'all' || t === 'fav')) return null
         const page = Math.min(pages[t], totalPages)
         const slice = pageSlice(list, t)
@@ -160,7 +242,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
                 <div className="sizes" role="group" aria-label={`Page size for ${label.toLowerCase()}`}>
                   {SIZES.map(s => (
                     <button key={s} className={sizes[t] === s ? 'on' : ''} onClick={() => setSizes(prev => ({ ...prev, [t]: s }))}>
-                      {s === 0 ? 'All' : s}
+                      {s}
                     </button>
                   ))}
                 </div>
@@ -186,7 +268,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
                     item={it}
                     index={i}
                     onOpen={onOpen}
-                    onDetail={setDetail}
+                    onDetail={openDetail}
                     onEdit={onEdit}
                     onDelete={onDelete}
                     onToggleFav={onToggleFav}
@@ -222,7 +304,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
                             item={it}
                             index={i}
                             onOpen={onOpen}
-                            onDetail={setDetail}
+                            onDetail={openDetail}
                             onEdit={onEdit}
                             onDelete={onDelete}
                             onToggleFav={onToggleFav}
@@ -250,8 +332,8 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
       {detail && (
         <ItemDetail
           item={items.find(i => i.id === detail.id) || detail}
-          onClose={() => setDetail(null)}
-          onOpen={it => { setDetail(null); onOpen(it) }}
+          onClose={closeDetail}
+          onOpen={it => { closeDetail(); onOpen(it) }}
           onOpenLink={onRecordLink}
           onEdit={onEdit}
           onDelete={onDelete}
