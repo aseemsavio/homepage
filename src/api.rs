@@ -213,25 +213,42 @@ pub fn fuzzy_score(query: &str, text: &str) -> f64 {
     if q_tokens.is_empty() || t_tokens.is_empty() {
         return 0.0;
     }
-    // score = mean over query tokens of best match (multi-token queries must match most tokens)
-    let mut total = 0.0;
-    for qt in &q_tokens {
+    if q_tokens.len() == 1 {
+        // Single-word behavior is unchanged: best token similarity, with the
+        // whole-string Levenshtein fallback for short text.
         let mut best = 0.0f64;
         for tt in &t_tokens {
-            let s = token_sim(qt, tt);
-            if s > best {
-                best = s;
-            }
+            best = best.max(token_sim(&q_tokens[0], tt));
         }
-        total += best;
+        let d = levenshtein(&q, &t) as f64;
+        let maxlen = q.len().max(t.len()).max(1) as f64;
+        return best.max(1.0 - d / maxlen);
     }
-    let mut best = total / q_tokens.len() as f64;
-    // whole string similarity as fallback (for single-token, short text)
-    let d = levenshtein(&q, &t) as f64;
-    let maxlen = q.len().max(t.len()).max(1) as f64;
-    let s2 = 1.0 - d / maxlen;
-    best = best.max(s2);
-    best
+    // Multi-word: OR the tokens. An item matches when any token matches any
+    // word, and the score prefers coverage (both tokens beats one) while exact
+    // and prefix matches still beat fuzzy ones. The cutoff is applied to the
+    // best token, so a query of one real word plus junk still finds the real
+    // word but junk alone cannot carry a result. No whole-string Levenshtein
+    // fallback here: comparing a multi-word phrase to a whole haystack is noise.
+    let mut best = 0.0f64;
+    let mut sum = 0.0f64;
+    for qt in &q_tokens {
+        let mut tb = 0.0f64;
+        for tt in &t_tokens {
+            tb = tb.max(token_sim(qt, tt));
+        }
+        if tb > 0.55 {
+            sum += tb;
+        }
+        if tb > best {
+            best = tb;
+        }
+    }
+    if best <= 0.55 {
+        return 0.0;
+    }
+    let mean = sum / q_tokens.len() as f64;
+    0.5 * best + 0.5 * mean
 }
 
 pub async fn ensure_tag(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uuid> {
@@ -1403,6 +1420,28 @@ mod tests {
         assert!(fuzzy_score("plex tailscale", hay) >= 0.55);
         assert!(fuzzy_score("notarealhost", "host") < 0.55);
         assert!(fuzzy_score("", "anything") == 0.0);
+    }
+    #[test]
+    fn multi_word_or_semantics() {
+        // One query term in the title, the other in a link tag: both exist.
+        let scoolinary =
+            "Neapolitan Pizza https://scoolinary.com/courses/neapolitan-pizza Course food";
+        assert!(fuzzy_score("pizza course", scoolinary) >= 0.55);
+        // One junk term must not hide the real one.
+        assert!(fuzzy_score("zzzz pizza", "Neapolitan Pizza") >= 0.55);
+        // Typo tolerance is per token.
+        assert!(fuzzy_score("grafan monitorng", "Grafana (observability)") >= 0.55);
+        // Coverage wins, and exact beats fuzzy.
+        let both = fuzzy_score("pizza course", scoolinary);
+        let one = fuzzy_score("pizza course", "Neapolitan Pizza");
+        assert!(both > one);
+        let exact = fuzzy_score("grafana dashboards", "Grafana dashboards");
+        let fuzzy = fuzzy_score("grafana dashbords", "Grafana dashboards");
+        assert!(exact > fuzzy);
+        // Junk alone still returns nothing.
+        assert!(fuzzy_score("zzzz qqqq", "Neapolitan Pizza") < 0.55);
+        // Single-word scoring is untouched.
+        assert_eq!(fuzzy_score("pizza", "Neapolitan Pizza"), 1.0);
     }
     #[test]
     fn detect_type_rules() {
