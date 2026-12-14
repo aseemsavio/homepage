@@ -34,6 +34,20 @@ impl Metrics {
     pub fn inc1(&self, name: &str) {
         self.inc(name, &[]);
     }
+    /// Liveness/readiness/scrape traffic. Counted separately so probes cannot
+    /// drown real request volume in `http_requests_total`.
+    pub fn observe_probe(&self, route: &str) {
+        self.inc("http_probe_requests_total", &[("route", route)]);
+    }
+    /// Per-route error counter so a 5xx rate is one series away, no status=~"5.."
+    /// join against the request counter. Labels stay route-only.
+    pub fn observe_http_error(&self, method: &str, route: &str, status: u16) {
+        let class = if status >= 500 { "5xx" } else { "4xx" };
+        self.inc(
+            "http_request_errors_total",
+            &[("method", method), ("route", route), ("class", class)],
+        );
+    }
     pub fn observe_http(&self, method: &str, route: &str, status: u16, secs: f64) {
         self.inc(
             "http_requests_total",
@@ -76,6 +90,8 @@ impl Metrics {
             // TYPE lines for known families
             for fam in [
                 "http_requests_total",
+                "http_request_errors_total",
+                "http_probe_requests_total",
                 "auth_failures_total",
                 "mcp_tool_calls_total",
                 "items_created_total",
@@ -137,6 +153,7 @@ fn custom_series() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         ("items_deleted_total", vec![]),
         ("searches_total", vec![]),
         ("recent_records_total", vec![]),
+        ("http_request_errors_total", vec![("class", "5xx")]),
     ]
 }
 
@@ -224,5 +241,20 @@ mod tests {
         assert!(s.contains("linq_build_info"));
         assert!(s.contains("items_created_total 1"));
         assert!(s.contains("searches_total 0"));
+    }
+    #[test]
+    fn probes_and_errors_have_their_own_series() {
+        let m = Metrics::new();
+        m.observe_probe("/readyz");
+        m.observe_http_error("GET", "/api/items", 500);
+        m.observe_http_error("GET", "/api/items", 404);
+        let s = m.render(0, 10);
+        assert!(s.contains("http_probe_requests_total{route=\"/readyz\"} 1"));
+        assert!(s.contains(
+            "http_request_errors_total{method=\"GET\",route=\"/api/items\",class=\"5xx\"} 1"
+        ));
+        assert!(s.contains(
+            "http_request_errors_total{method=\"GET\",route=\"/api/items\",class=\"4xx\"} 1"
+        ));
     }
 }

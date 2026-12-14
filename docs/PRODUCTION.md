@@ -98,6 +98,10 @@ pre-migration schema upgrade in place; back up before major upgrades anyway.
 never raw paths or user ids:
 
 - `http_requests_total{method,route,status}`
+- `http_request_errors_total{method,route,class}` (`class` is `4xx` or `5xx`,
+  so a per-route error rate needs no status regex join)
+- `http_probe_requests_total{route}`: `/healthz`, `/readyz` and `/metrics` are
+  counted here only, so probes and scrapes never drown real traffic
 - `http_request_duration_seconds{method,route}` (histogram)
 - `linq_build_info{version}`, `db_pool_connections{state}`,
   `process_resident_memory_bytes`, `process_cpu_seconds_total`
@@ -110,10 +114,12 @@ reachable beyond your scrape network.
 
 ## 6. Logs and OTEL
 
-JSON logs by default (`LOG_FORMAT=pretty` locally). Each request log line
-carries timestamp, level, service, version, target, request id
-(`X-Request-Id`, propagated or generated), method, matched route, status,
-latency, trace id and span id. Secrets are never logged.
+JSON logs by default (`LOG_FORMAT=pretty` locally). There is no per-request
+INFO line: volume, latency and status live in the metrics above. Requests that
+need a human are logged with the matched route, method, status, latency,
+request id (`X-Request-Id`, propagated or generated), trace id and span id:
+`WARN` for 4xx (including auth failures) and `ERROR` for 5xx. Secrets are
+never logged.
 
 Optional tracing export (disabled when unset):
 

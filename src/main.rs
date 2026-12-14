@@ -1919,9 +1919,21 @@ async fn observability_middleware(
     span.record("http.route", tracing::field::display(&route));
     span.record("http.status_code", status.as_u16());
     span.record("latency_ms", elapsed.as_millis() as u64);
-    state
-        .metrics
-        .observe_http(&method, &route, status.as_u16(), elapsed.as_secs_f64());
+    // Probes and scrapes are counted on their own series so they cannot drown
+    // real traffic in http_requests_total or skew the latency histogram.
+    let is_probe = matches!(route.as_str(), "/healthz" | "/readyz" | "/metrics");
+    if is_probe {
+        state.metrics.observe_probe(&route);
+    } else {
+        state
+            .metrics
+            .observe_http(&method, &route, status.as_u16(), elapsed.as_secs_f64());
+    }
+    if status.as_u16() >= 400 {
+        state
+            .metrics
+            .observe_http_error(&method, &route, status.as_u16());
+    }
     if let Some(mut s) = otel_span.take() {
         use opentelemetry::trace::Span as _;
         s.set_attribute(opentelemetry::KeyValue::new("http.route", route.clone()));
@@ -1935,9 +1947,20 @@ async fn observability_middleware(
         ));
         s.end();
     }
-    tracing::info!(method = %method, route = %route, status = status.as_u16(), latency_ms = elapsed.as_millis() as u64,
-        request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
-        service = "linq", version = metrics::VERSION, "request completed");
+    // No per-request INFO line: volume, latency and status live in the metrics
+    // above. Only lines that need a human keep request/trace correlation.
+    let latency_ms = elapsed.as_millis() as u64;
+    if status.is_server_error() {
+        tracing::error!(
+            method = %method, route = %route, status = status.as_u16(), latency_ms,
+            request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
+            service = "linq", version = metrics::VERSION, "request failed");
+    } else if status.is_client_error() {
+        tracing::warn!(
+            method = %method, route = %route, status = status.as_u16(), latency_ms,
+            request_id = %request_id, trace_id = %trace_id, span_id = %span_id,
+            service = "linq", version = metrics::VERSION, "request rejected");
+    }
     let mut resp = resp;
     if let Ok(v) = HeaderValue::from_str(&request_id) {
         resp.headers_mut().insert("X-Request-Id", v);
