@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import type { Item, ItemLink } from './api'
 import { api } from './api'
-import { ItemCard } from './components'
+import { ItemCard, ItemDetail } from './components'
 import { Icon } from './icons'
 
 const SIZES = [12, 24, 48, 0] as const
@@ -39,6 +39,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   const [sizes, setSizes] = useState<Record<'app' | 'link', Size>>({ app: 12, link: 12 })
   const [pages, setPages] = useState<Record<'app' | 'link', number>>({ app: 1, link: 1 })
   const [version, setVersion] = useState('')
+  const [detail, setDetail] = useState<Item | null>(null)
 
   const allApps = useMemo(() => items.filter(i => i.type === 'app'), [items])
   const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
@@ -162,7 +163,7 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
                       item={it}
                       index={i}
                       onOpen={onOpen}
-                      onOpenLink={onRecordLink}
+                      onDetail={setDetail}
                       onEdit={onEdit}
                       onDelete={onDelete}
                       onToggleFav={onToggleFav}
@@ -183,6 +184,19 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
           </a>
         )}
       </footer>
+
+      {detail && (
+        <ItemDetail
+          item={items.find(i => i.id === detail.id) || detail}
+          onClose={() => setDetail(null)}
+          onOpen={it => { setDetail(null); onOpen(it) }}
+          onOpenLink={onRecordLink}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onToggleFav={onToggleFav}
+          onCopy={onCopy}
+        />
+      )}
     </main>
   )
 }

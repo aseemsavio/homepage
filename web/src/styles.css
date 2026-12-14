@@ -408,6 +408,36 @@ input, textarea { font: inherit; color: var(--ink); }
 .card-tools .iconbtn { width: 28px; height: 28px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); }
 .card-tools .star.on { color: var(--green); }
 
+/* Favorites: a quiet edge and a tinted tile, not an alert. */
+.card.fav { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 24%, transparent); }
+.card.fav::before {
+  content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 2px;
+  border-radius: 0 2px 2px 0; background: var(--green); opacity: 0.55;
+}
+.card.fav .tile { background: var(--green-soft); color: var(--green-text); }
+.card.fav:hover { box-shadow: inset 0 0 0 1px var(--line-strong), var(--shadow-2); }
+
+/* detail sheet: reuses .overlay / .sheet, only the content is new */
+.detail-sheet { max-width: 560px; }
+.detail-head { padding-bottom: 2px; align-items: flex-start; }
+.detail-tile { width: 38px; height: 38px; border-radius: 8px; }
+.detail-head-txt { min-width: 0; flex: 1; display: grid; gap: 2px; padding-top: 1px; }
+.detail-head-txt h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-sub {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase;
+  color: var(--ink-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.detail-body { display: grid; gap: 14px; padding-top: 14px; }
+.detail-desc { margin: 0; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
+.detail-chips { gap: 6px; }
+.detail-links { display: grid; gap: 6px; }
+.detail-link { text-decoration: none; transition: background 0.16s, box-shadow 0.16s; }
+.detail-link:hover { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.detail-foot { padding-top: 6px; }
+.detail-foot .btn { height: 40px; }
+.iconbtn.danger-ink:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chip-link {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%;

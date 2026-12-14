@@ -260,10 +260,20 @@ function sortItems(a: Item, b: Item) {
   return Number(b.is_favorite) - Number(a.is_favorite) || a.title.localeCompare(b.title)
 }
 
-export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleFav, onCopy, index = 0 }: {
+/** One line of secondary context: where it goes, or how many places it has. */
+function cardSubtitle(item: Item) {
+  const first = item.links[0]
+  if (first) {
+    const host = hostOf(first.url)
+    return item.links.length > 1 ? `${host} · ${item.links.length} links` : host
+  }
+  return item.description || (item.type === 'app' ? 'App' : 'Link')
+}
+
+export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, index = 0 }: {
   item: Item
   onOpen: (it: Item) => void
-  onOpenLink?: (it: Item, link: ItemLink) => void
+  onDetail: (it: Item) => void
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
@@ -297,12 +307,19 @@ export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleF
   }
 
   return (
-    <article className={`card ${removing ? 'removing' : ''}`} style={{ animationDelay: `${Math.min(index, 14) * 26}ms` }}>
-      <button className="card-hit" onClick={() => onOpen(item)}>
+    <article className={`card ${item.is_favorite ? 'fav' : ''} ${removing ? 'removing' : ''}`} style={{ animationDelay: `${Math.min(index, 14) * 26}ms` }}>
+      <button
+        className="card-hit"
+        onClick={() => onDetail(item)}
+        onKeyDown={e => {
+          // Enter keeps the fast path: open the item, no extra click.
+          if (e.key === 'Enter') { e.preventDefault(); onOpen(item) }
+        }}
+      >
         <span className="tile"><Icon name={item.icon} size={20} /></span>
         <span className="card-txt">
           <span className="card-title">{item.title}</span>
-          <span className="card-sub">{item.description || hostOf(item.links[0]?.url || '')}</span>
+          <span className="card-sub">{cardSubtitle(item)}</span>
         </span>
       </button>
 
@@ -344,32 +361,103 @@ export function ItemCard({ item, onOpen, onOpenLink, onEdit, onDelete, onToggleF
         </>,
         document.body
       )}
-
-      {item.tags.length > 0 && (
-        <div className="chips">
-          {item.tags.map(t => <span key={t} className="tag">{t}</span>)}
-        </div>
-      )}
-
-      {item.links.length > 0 && (
-        <div className="chips">
-          {item.links.map(l => (
-            <a
-              key={l.id}
-              className="chip-link"
-              href={l.url}
-              target="_blank"
-              rel="noreferrer"
-              onClick={() => onOpenLink?.(item, l)}
-            >
-              <Icon name="external" size={11} />
-              <span className="cl">{l.label || hostOf(l.url)}</span>
-              {l.tags[0] && l.tags[0].toLowerCase() !== (l.label || '').toLowerCase() && <span className="ct">{l.tags[0]}</span>}
-            </a>
-          ))}
-        </div>
-      )}
     </article>
+  )
+}
+
+/** Full detail for one item, reusing the existing overlay/sheet pattern. */
+export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete, onToggleFav, onCopy }: {
+  item: Item
+  onClose: () => void
+  onOpen: (it: Item) => void
+  onOpenLink: (it: Item, link: ItemLink) => void
+  onEdit: (it: Item) => void
+  onDelete: (it: Item) => void
+  onToggleFav: (it: Item) => void
+  onCopy: (it: Item) => void
+}) {
+  const sheetRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => { sheetRef.current?.focus() }, [])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  return createPortal(
+    <div className="overlay" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={item.title}>
+      <div className="sheet detail-sheet" tabIndex={-1} ref={sheetRef} onMouseDown={e => e.stopPropagation()}>
+        <div className="sheet-head detail-head">
+          <span className="tile detail-tile"><Icon name={item.icon} size={20} /></span>
+          <div className="detail-head-txt">
+            <h2>{item.title}</h2>
+            <span className="detail-sub">{item.folder_name || 'Home'} · {item.type}</span>
+          </div>
+          <button
+            className={`iconbtn star ${item.is_favorite ? 'on' : ''}`}
+            onClick={() => onToggleFav(item)}
+            aria-label={item.is_favorite ? 'Unfavorite' : 'Favorite'}
+          >
+            <Icon name="star" size={16} />
+          </button>
+          <button
+            className="iconbtn danger-ink"
+            aria-label="Delete"
+            onClick={() => { if (confirm(`Delete ${item.title}?`)) { onClose(); onDelete(item) } }}
+          >
+            <Icon name="trash" size={16} />
+          </button>
+          <button className="iconbtn" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
+        </div>
+
+        <div className="sheet-body detail-body">
+          {item.description && <p className="detail-desc">{item.description}</p>}
+          {item.tags.length > 0 && (
+            <div className="chips detail-chips">
+              {item.tags.map(t => <span key={t} className="tag">{t}</span>)}
+            </div>
+          )}
+          <div className="detail-links">
+            <div className="links-head">
+              <label>Links</label>
+              <span className="opt">{item.links.length}</span>
+            </div>
+            {item.links.map((l, i) => (
+              <a
+                key={l.id}
+                className="link-card detail-link"
+                href={l.url}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => onOpenLink(item, l)}
+              >
+                <span className="link-ic"><Icon name={l.icon || 'external'} size={14} /></span>
+                <span className="link-info">
+                  <span className="link-top">
+                    <span className="link-label">{l.label || hostOf(l.url)}</span>
+                    {i === 0 && <span className="mini">Primary</span>}
+                  </span>
+                  <span className="link-url">{l.url}</span>
+                  {l.tags.length > 0 && (
+                    <span className="link-tags">
+                      {l.tags.map(t => <span key={t} className="tag">{t}</span>)}
+                    </span>
+                  )}
+                </span>
+              </a>
+            ))}
+            {item.links.length === 0 && <div className="link-empty">No links</div>}
+          </div>
+        </div>
+
+        <div className="sheet-foot detail-foot">
+          <button className="btn ghost" onClick={() => onCopy(item)}><Icon name="copy" size={14} /> Copy</button>
+          <button className="btn ghost" onClick={() => { onClose(); onEdit(item) }}><Icon name="edit" size={14} /> Edit</button>
+          <button className="btn primary" onClick={() => { onClose(); onOpen(item) }}>Open</button>
+        </div>
+      </div>
+    </div>,
+    document.body
   )
 }
 
