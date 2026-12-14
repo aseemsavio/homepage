@@ -29,8 +29,9 @@ function byTitle(a: Item, b: Item) {
   return a.title.localeCompare(b.title)
 }
 
-export function Library({ items, version, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
+export function Library({ items, loading, version, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
   items: Item[]
+  loading?: boolean
   version: string
   onOpen: (it: Item) => void
   onEdit: (it: Item) => void
@@ -179,6 +180,15 @@ export function Library({ items, version, onOpen, onEdit, onDelete, onToggleFav,
     const size = sizes[t]
     const start = (pages[t] - 1) * size
     return list.slice(start, start + size)
+  }
+
+  if (loading && items.length === 0) {
+    return (
+      <main className="page">
+        <div className="lib-head"><h1 className="lib-title">Library</h1></div>
+        <div className="loading" style={{ minHeight: 180 }}>Loading</div>
+      </main>
+    )
   }
 
   return (
