@@ -73,3 +73,39 @@ export function normalizeUrl(raw: string) {
   const scheme = isIpv4 || isIpv6 || isLocalhost ? 'http' : 'https'
   return `${scheme}://${withoutSlashes}`
 }
+
+/**
+ * Recognize a pasted link, IP, localhost, or domain so the search dock can
+ * offer creation instead of a search. Plain words stay searches.
+ */
+export function linkDraft(raw: string): { url: string; host: string } | null {
+  const s = raw.trim()
+  if (!s || /\s/.test(s)) return null
+  const explicit = /^https?:\/\//i.test(s)
+  const ipv4 = /^\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#].*)?$/
+  const ipv6 = /^\[[0-9a-f:]+\](:\d+)?([/?#].*)?$/i
+  const local = /^localhost(:\d+)?([/?#].*)?$/i
+  const domain = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\.?(:\d+)?([/?#].*)?$/i
+
+  let candidate = explicit || ipv4.test(s) || ipv6.test(s) || local.test(s)
+  if (!candidate && domain.test(s)) {
+    const authority = s.split(/[/?#]/)[0].replace(/\.$/, '')
+    const tld = authority.split(':')[0].split('.').pop() || ''
+    candidate = /^[a-z]{2,24}$/i.test(tld)
+  }
+  if (!candidate) return null
+
+  if (ipv4.test(s)) {
+    const bare = s.split(/[/:?#]/)[0]
+    if (!bare.split('.').every(p => Number(p) <= 255)) return null
+  }
+
+  const url = normalizeUrl(s)
+  try {
+    const u = new URL(url)
+    if (!u.hostname) return null
+    return { url, host: u.host }
+  } catch {
+    return null
+  }
+}

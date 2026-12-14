@@ -7,14 +7,17 @@ shared state. **OIDC SSO only.**
 
 ![Home palette, dark](docs/assets/home-recents-dark.png)
 
-## Find anything in one keystroke
+## Find anything in one pause
 
 Home is a command palette, not a grid of cards. It shows your 3 most used and
-2 last used items, with every link inside them. Start typing and it searches
-titles, notes, folders, tags, labels, link tags and URLs. Typos are fine.
-Up/Down move between items, Left/Right pick a link, Enter opens it and records
-the use. That is the whole workflow. Search results stay relevant because the
-order comes from what you actually open.
+2 last used items. Type a word and press Enter to search titles, notes, folders,
+tags, labels, link tags and URLs. Typos are fine. The bar glides to the top and
+results rise from the bottom, 50 at a time, with a quiet pager. Up/Down move
+between results and Enter opens the active one.
+
+Paste a link, IP address, localhost or domain and the bar offers to create it
+instead. Enter opens the existing add flow with the URL normalized and the link
+field focused; choose Search instead if you meant to search the text.
 
 ![Search, dark](docs/assets/home-search-dark.png)
 

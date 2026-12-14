@@ -236,6 +236,50 @@ input, textarea { font: inherit; color: var(--ink); }
 .search-go:active { transform: scale(0.94); }
 .search-go:disabled { opacity: 0.3; box-shadow: none; cursor: default; }
 
+/* A pasted link or IP turns the dock into a create prompt. */
+.dock-draft {
+  position: absolute; top: calc(100% + 8px); left: 0; right: 0;
+  display: flex; align-items: center; gap: 4px;
+  padding: 6px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--elev) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(1.2);
+  -webkit-backdrop-filter: blur(24px) saturate(1.2);
+  box-shadow: 0 24px 60px -18px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  animation: menuIn 0.18s var(--ease) both;
+  z-index: 61;
+}
+.dock-draft-main {
+  flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 11px;
+  padding: 8px 10px; border-radius: 12px; text-align: left;
+  transition: background 0.15s;
+}
+.dock-draft-main:hover { background: color-mix(in srgb, var(--green) 10%, var(--surface)); }
+.dock-draft-icon {
+  flex: none; width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--green-soft); color: var(--green);
+}
+.dock-draft-copy { min-width: 0; display: grid; gap: 1px; }
+.dock-draft-title { font-size: 13px; font-weight: 600; }
+.dock-draft-url {
+  font-size: 11.5px; color: var(--ink-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dock-draft-key { margin-left: auto; color: var(--ink-3); font-size: 10px; }
+.dock-draft-key b {
+  font-weight: 600; padding: 1px 6px; border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.dock-draft-alt {
+  flex: none; padding: 8px 12px; border-radius: 10px;
+  color: var(--ink-3); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.dock-draft-alt:hover { color: var(--ink); background: var(--surface); }
+.stage.drafting .search-sheet { top: calc(var(--topbar) + 150px); }
+
 /* Idle shortcuts: text, not chips. */
 .idle-recent {
   position: fixed; left: 50%; top: calc(50% + 72px);
@@ -276,6 +320,7 @@ input, textarea { font: inherit; color: var(--ink); }
     var(--bg) 100%
   );
   animation: sheetUp 0.5s var(--ease) both;
+  transition: top 0.3s var(--ease);
 }
 .search-sheet.closing { animation: sheetDown 0.24s var(--ease) both; }
 .search-sheet::-webkit-scrollbar { width: 9px; }
@@ -290,9 +335,14 @@ input, textarea { font: inherit; color: var(--ink); }
   display: flex; align-items: flex-end; justify-content: space-between; gap: 18px;
   padding: 14px 2px 18px;
 }
+.search-headline { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .search-sheet-title {
   font-size: clamp(24px, 2.6vw, 34px);
   font-weight: 700; letter-spacing: -0.03em; line-height: 1.1;
+}
+.search-stale {
+  font-size: 13px; font-weight: 500; letter-spacing: 0;
+  color: var(--ink-3);
 }
 .search-headmeta { color: var(--ink-3); font-size: 12px; font-weight: 600; letter-spacing: 0.06em; }
 .search-sheet-page { font-variant-numeric: tabular-nums; }
@@ -483,6 +533,9 @@ input, textarea { font: inherit; color: var(--ink); }
   .idle-recent { width: calc(100% - 24px); top: calc(50% + 64px); }
   .idle-recent-row { overflow-x: auto; padding-bottom: 2px; }
   .search-sheet { top: calc(var(--topbar) + 74px); }
+  .stage.drafting .search-sheet { top: calc(var(--topbar) + 132px); }
+  .dock-draft { top: calc(100% + 6px); }
+  .dock-draft-alt { padding: 8px 9px; }
   .search-inner { padding: 4px 16px 0; }
   .search-head { padding: 12px 2px 14px; }
   .result-grid { grid-template-columns: 1fr; }

@@ -48,6 +48,33 @@ test('search submits, tolerates typos, and opens the active result', async ({ pa
   expect(opened[0]).toContain('plex.example.com');
 });
 
+test('a pasted link opens the create flow instead of searching', async ({ page }) => {
+  await page.goto('/');
+  const box = page.getByLabel('Search apps and links');
+  await box.fill('192.168.50.9:8080/ui');
+  await expect(page.getByText('Create link')).toBeVisible();
+  await expect(page.getByText('192.168.50.9:8080')).toBeVisible();
+  await box.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Add' });
+  await expect(dialog).toBeVisible();
+  const link = dialog.getByLabel('Link', { exact: true });
+  await expect(link).toHaveValue('http://192.168.50.9:8080/ui');
+  // The existing wizard keeps its keyboard flow.
+  await link.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Name it' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByLabel('Search apps and links')).toBeVisible();
+});
+
+test('a domain offers create and can still search instead', async ({ page }) => {
+  await page.goto('/');
+  const box = page.getByLabel('Search apps and links');
+  await box.fill('grafana.example.com');
+  await expect(page.getByText('Create link')).toBeVisible();
+  await page.getByRole('button', { name: 'Search instead' }).click();
+  await expect(page.locator('.search-sheet-title')).toContainText('result');
+});
+
 test('search pages in pages of 50', async ({ page, request }) => {
   const r = await request.get(BASE + '/api/search?q=a&page=1');
   const j = await r.json();

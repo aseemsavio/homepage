@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { api, type Item, type ItemLink, type RecentGroups, type SearchResponse } from './api'
+import { api, linkDraft, type Item, type ItemLink, type RecentGroups, type SearchResponse } from './api'
 import { Icon } from './icons'
 import { ConfirmDialog, ItemDetail } from './components'
 
@@ -93,6 +93,7 @@ export function SearchStage({
   const [detail, setDetail] = useState<Item | null>(null)
   const [menu, setMenu] = useState<{ item: Item; x: number; y: number } | null>(null)
   const [askDelete, setAskDelete] = useState<Item | null>(null)
+  const draft = useMemo(() => linkDraft(q), [q])
 
   const localRef = useRef<HTMLInputElement | null>(null)
   const stageRef = useRef<HTMLElement | null>(null)
@@ -147,20 +148,6 @@ export function SearchStage({
     return () => window.removeEventListener('resize', close)
   }, [menu])
 
-  const submit = (e?: React.FormEvent) => {
-    e?.preventDefault()
-    const term = q.trim()
-    if (!term) return
-    if (closeTimer.current) window.clearTimeout(closeTimer.current)
-    setClosing(false)
-    setOpen(true)
-    setSubmitted(term)
-    setPage(1)
-    setData(null)
-    setActive(-1)
-    run(term, 1)
-  }
-
   const goPage = (p: number) => {
     if (p < 1 || p === page || !submitted) return
     setPage(p)
@@ -187,6 +174,31 @@ export function SearchStage({
       setError('')
     }, 240)
   }, [])
+
+  const searchTerm = (term: string) => {
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
+    setClosing(false)
+    setOpen(true)
+    setSubmitted(term)
+    setPage(1)
+    setData(null)
+    setActive(-1)
+    run(term, 1)
+  }
+
+  const startCreate = (url: string) => {
+    onAdd(url)
+    setQ('')
+    if (open || closing) closeSheet()
+  }
+
+  const submit = (e?: React.FormEvent) => {
+    e?.preventDefault()
+    const term = q.trim()
+    if (!term) return
+    if (draft) { startCreate(draft.url); return }
+    searchTerm(term)
+  }
 
   const clear = () => {
     if (open || closing) { closeSheet(); localRef.current?.focus(); return }
@@ -274,9 +286,10 @@ export function SearchStage({
 
   const showSheet = open || closing
   const showHead = loading || (data && total > 0)
+  const stale = open && submitted !== '' && q.trim().toLowerCase() !== submitted.toLowerCase()
 
   return (
-    <main className={`stage ${open ? 'active' : ''}`} data-scene={scene} onPointerMove={onMove} ref={stageRef}>
+    <main className={`stage ${open ? 'active' : ''} ${draft ? 'drafting' : ''}`} data-scene={scene} onPointerMove={onMove} ref={stageRef}>
       <div className="stage-aurora" aria-hidden="true" />
       <div className="stage-orb" aria-hidden="true" />
 
@@ -305,15 +318,31 @@ export function SearchStage({
             type="submit"
             className="search-go"
             disabled={!q.trim()}
-            aria-label="Search"
-            title="Search"
+            aria-label={draft ? 'Create link' : 'Search'}
+            title={draft ? 'Create link' : 'Search'}
           >
-            <Icon name="chevron" size={18} />
+            <Icon name={draft ? 'plus' : 'chevron'} size={18} />
           </button>
         </form>
+
+        {draft && (
+          <div className="dock-draft" aria-live="polite">
+            <button type="button" className="dock-draft-main" onClick={() => startCreate(draft.url)}>
+              <span className="dock-draft-icon"><Icon name="plus" size={15} /></span>
+              <span className="dock-draft-copy">
+                <span className="dock-draft-title">Create link</span>
+                <span className="dock-draft-url">{draft.host}</span>
+              </span>
+              <span className="dock-draft-key"><b>↵</b></span>
+            </button>
+            <button type="button" className="dock-draft-alt" onClick={() => searchTerm(q.trim())}>
+              Search instead
+            </button>
+          </div>
+        )}
       </div>
 
-      {!open && !closing && recentEntries.length > 0 && (
+      {!open && !closing && !draft && recentEntries.length > 0 && (
         <div className="idle-recent">
           <div className="idle-recent-head">Jump back in</div>
           <div className="idle-recent-row">
@@ -342,6 +371,7 @@ export function SearchStage({
                   <span className="search-sheet-title">
                     {loading && !data ? 'Searching' : <>{totalLabel} {total === 1 ? 'result' : 'results'}</>}
                   </span>
+                  {stale && <span className="search-stale">for “{submitted}”</span>}
                 </div>
                 <div className="search-headmeta">
                   {!loading && pages > 1 && <span className="search-sheet-page">{page} / {pages}</span>}
