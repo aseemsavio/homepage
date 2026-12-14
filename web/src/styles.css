@@ -387,7 +387,7 @@ input, textarea { font: inherit; color: var(--ink); }
   transition: grid-template-rows 0.28s var(--ease), visibility 0.28s;
 }
 .folder-body.open { grid-template-rows: 1fr; visibility: visible; }
-.folder-body-inner { overflow: hidden; min-height: 0; }
+.folder-body-inner { overflow: clip; min-height: 0; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(256px, 1fr)); gap: 12px; }
 /* Grid items default to min-width:auto, so long unbroken text (URLs, tags, titles)

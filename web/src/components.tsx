@@ -285,7 +285,14 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
 
   useEffect(() => {
     if (!menuPos) return
-    const close = () => setMenuPos(null)
+    // Only a real page scroll should close the fixed menu. Inner scroll
+    // containers (e.g. the clipped folder body) fire scroll on focus and would
+    // close the menu the instant it opens.
+    const close = (e: Event) => {
+      const t = e.target as Node | null
+      if (t && t !== document && t !== document.documentElement) return
+      setMenuPos(null)
+    }
     window.addEventListener('scroll', close, true)
     window.addEventListener('resize', close)
     return () => {
