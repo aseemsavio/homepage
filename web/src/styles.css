@@ -361,13 +361,32 @@ input, textarea { font: inherit; color: var(--ink); }
 
 .folder-block { margin: 18px 0 0; }
 .folder-head {
-  display: flex; align-items: center; gap: 8px;
-  margin-bottom: 9px; color: var(--ink-3);
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  margin-bottom: 9px; padding: 0; color: var(--ink-3);
   font-size: 10.5px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase;
+  text-align: left;
 }
+.folder-head:hover { color: var(--ink-2); }
 .folder-head .fname { color: var(--ink-2); }
+.folder-head:hover .fname { color: var(--ink); }
 .folder-head .fcount { letter-spacing: 0; font-weight: 600; }
-.folder-head::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.folder-head .fchev {
+  flex: none; display: grid; place-items: center;
+  color: var(--ink-3);
+  transition: transform 0.25s var(--spring), color 0.16s;
+}
+.folder-head:hover .fchev { color: var(--ink-2); }
+.folder-head[aria-expanded="true"] .fchev { transform: rotate(90deg); }
+.folder-head::after { content: ""; flex: 1; height: 1px; background: var(--line); order: 1; }
+.folder-head .fchev { order: 2; }
+
+/* 0fr -> 1fr: no hardcoded heights, the responsive grid keeps its column math. */
+.folder-body {
+  display: grid; grid-template-rows: 0fr;
+  transition: grid-template-rows 0.28s var(--ease);
+}
+.folder-body.open { grid-template-rows: 1fr; }
+.folder-body-inner { overflow: hidden; min-height: 0; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(256px, 1fr)); gap: 12px; }
 /* Grid items default to min-width:auto, so long unbroken text (URLs, tags, titles)

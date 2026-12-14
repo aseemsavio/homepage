@@ -40,6 +40,9 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
   const [pages, setPages] = useState<Record<'app' | 'link', number>>({ app: 1, link: 1 })
   const [version, setVersion] = useState('')
   const [detail, setDetail] = useState<Item | null>(null)
+  // Per-folder override, keyed by folder name. Folders without an entry use the
+  // default: first folder rendered on the current page/tab is open.
+  const [folderOpen, setFolderOpen] = useState<Record<string, boolean>>({})
 
   const allApps = useMemo(() => items.filter(i => i.type === 'app'), [items])
   const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
@@ -149,30 +152,46 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
 
             {list.length === 0 && <div className="empty-line">None</div>}
 
-            {groups.map(g => (
-              <div className="folder-block" key={g.name}>
-                <div className="folder-head">
-                  <Icon name="folder" size={12} />
-                  <span className="fname">{g.name}</span>
-                  <span className="fcount">{g.items.length}</span>
+            {groups.map((g, gi) => {
+              const panelId = `folder-${t}-${g.name.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+              // Only the first folder rendered on this page/tab opens by default.
+              const open = folderOpen[g.name] ?? (t === sections[0] && gi === 0)
+              return (
+                <div className="folder-block" key={g.name}>
+                  <button
+                    type="button"
+                    className="folder-head"
+                    aria-expanded={open}
+                    aria-controls={panelId}
+                    onClick={() => setFolderOpen(prev => ({ ...prev, [g.name]: !open }))}
+                  >
+                    <Icon name="folder" size={12} />
+                    <span className="fname">{g.name}</span>
+                    <span className="fcount">{g.items.length}</span>
+                    <span className="fchev"><Icon name="chevron" size={12} /></span>
+                  </button>
+                  <div className={`folder-body ${open ? 'open' : ''}`} id={panelId}>
+                    <div className="folder-body-inner">
+                      <div className="grid">
+                        {g.items.map((it, i) => (
+                          <ItemCard
+                            key={it.id}
+                            item={it}
+                            index={i}
+                            onOpen={onOpen}
+                            onDetail={setDetail}
+                            onEdit={onEdit}
+                            onDelete={onDelete}
+                            onToggleFav={onToggleFav}
+                            onCopy={onCopy}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div className="grid">
-                  {g.items.map((it, i) => (
-                    <ItemCard
-                      key={it.id}
-                      item={it}
-                      index={i}
-                      onOpen={onOpen}
-                      onDetail={setDetail}
-                      onEdit={onEdit}
-                      onDelete={onDelete}
-                      onToggleFav={onToggleFav}
-                      onCopy={onCopy}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </section>
         )
       })}
