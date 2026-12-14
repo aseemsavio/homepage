@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode},
     response::IntoResponse,
     Extension, Json,
 };
@@ -814,6 +814,131 @@ pub async fn h_delete_link(
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error":"not found"})),
+        )
+            .into_response(),
+    }
+}
+
+/// Owned link URL for a preview request, or None when the link is not the
+/// caller's. Ownership is checked before any network work happens.
+async fn owned_link_url(
+    pool: &PgPool,
+    owner_id: Uuid,
+    item_id: Uuid,
+    link_id: Uuid,
+) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT l.url FROM item_links l JOIN items i ON i.id=l.item_id WHERE l.id=$1 AND l.item_id=$2 AND i.owner_id=$3",
+    )
+    .bind(link_id)
+    .bind(item_id)
+    .bind(owner_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Fetch (or refresh) the OpenGraph thumbnail for one link. Explicit action
+/// only: nothing calls this while rendering a list, so no card load can reach
+/// a third-party host on its own.
+pub async fn h_link_preview_fetch(
+    Path((id, link_id)): Path<(Uuid, Uuid)>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+) -> impl IntoResponse {
+    let url = match owned_link_url(&state.pool, auth.effective_user_id, id, link_id).await {
+        Some(u) => u,
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error":"link not found"})),
+            )
+                .into_response()
+        }
+    };
+    match crate::preview::fetch_preview(&url, state.config.preview_allow_private).await {
+        Ok(p) => {
+            let _ = sqlx::query(
+                r#"INSERT INTO link_previews (link_id, status, image_url, content_type, image, fetched_at)
+                   VALUES ($1,'ok',$2,$3,$4,now())
+                   ON CONFLICT (link_id) DO UPDATE SET status='ok', image_url=excluded.image_url,
+                     content_type=excluded.content_type, image=excluded.image, fetched_at=now()"#,
+            )
+            .bind(link_id)
+            .bind(&p.image_url)
+            .bind(&p.content_type)
+            .bind(&p.bytes)
+            .execute(&state.pool)
+            .await;
+            state.metrics.inc("previews_total", &[("result", "ok")]);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"preview": {"available": true}})),
+            )
+                .into_response()
+        }
+        Err(reason) => {
+            let _ = sqlx::query(
+                r#"INSERT INTO link_previews (link_id, status, fetched_at) VALUES ($1,'none',now())
+                   ON CONFLICT (link_id) DO UPDATE SET status='none', image=NULL, content_type=NULL, fetched_at=now()"#,
+            )
+            .bind(link_id)
+            .execute(&state.pool)
+            .await;
+            // The reason is a short category ("blocked address", "no image"),
+            // never the URL or the resolved host.
+            state.metrics.inc("previews_total", &[("result", reason)]);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"preview": {"available": false, "reason": reason}})),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Serve the stored thumbnail from linq. No redirect to the origin, no
+/// third-party request from the browser, so the CSP needs no frame/img source.
+pub async fn h_link_preview_image(
+    Path((id, link_id)): Path<(Uuid, Uuid)>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+) -> impl IntoResponse {
+    let row: Option<(Vec<u8>, Option<String>)> = sqlx::query_as(
+        r#"SELECT p.image, p.content_type FROM link_previews p
+           JOIN item_links l ON l.id=p.link_id
+           JOIN items i ON i.id=l.item_id
+           WHERE p.link_id=$1 AND l.item_id=$2 AND i.owner_id=$3
+             AND p.status='ok' AND p.image IS NOT NULL"#,
+    )
+    .bind(link_id)
+    .bind(id)
+    .bind(auth.effective_user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some((bytes, ctype)) => {
+            let ct = ctype.unwrap_or_else(|| "image/png".to_string());
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            if let Ok(v) = HeaderValue::from_str(&ct) {
+                resp.headers_mut().insert("Content-Type", v);
+            }
+            resp.headers_mut().insert(
+                "Cache-Control",
+                HeaderValue::from_static("private, max-age=86400"),
+            );
+            resp.headers_mut().insert(
+                "X-Content-Type-Options",
+                HeaderValue::from_static("nosniff"),
+            );
+            resp
+        }
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error":"no preview"})),
         )
             .into_response(),
     }

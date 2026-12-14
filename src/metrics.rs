@@ -101,6 +101,7 @@ impl Metrics {
                 "items_deleted_total",
                 "searches_total",
                 "recent_records_total",
+                "previews_total",
             ] {
                 out.push_str(&format!("# TYPE {} counter\n", fam));
             }

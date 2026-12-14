@@ -136,3 +136,13 @@ There is no in-process rate limiting: linq is stateless and scales
 horizontally, so enforce any rate limits at your edge/reverse proxy.
 Mutating `/api` requests with a foreign `Origin` get `403`; absent
 `Origin` (non-browser clients) is allowed. No CORS headers are sent.
+
+Link previews are opt-in per link and fetch user-supplied URLs from the
+server, so they are treated as SSRF surface: loopback, RFC1918, IPv6
+link-local, CGNAT and cloud metadata addresses are refused, every redirect hop
+is re-resolved and pinned to the checked address, responses are capped
+(512 KiB HTML, 2 MiB image), requests are timeout-bound, and no cookies are
+sent. SVG is refused. The URL never appears in a log line or metric label; the
+metric is `previews_total{result}`. `PREVIEW_ALLOW_PRIVATE=true` deliberately
+lifts the private-address block for LAN links, so only enable it where every
+user is trusted.

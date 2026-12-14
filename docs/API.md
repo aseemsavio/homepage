@@ -23,6 +23,8 @@ GET    /api/recent                       # UI only: 3 most used + 2 last used it
 POST   /api/recent                       {item_id, link_id}
 GET    /api/search?q=                    # typo-tolerant, all fields
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
+POST   /api/items/{id}/links/{link_id}/preview   # fetch + cache the OpenGraph thumbnail (explicit action)
+GET    /api/items/{id}/links/{link_id}/preview   # cached thumbnail bytes, served by linq (404 when none)
 GET    /api/stats
 GET    /api/healthz
 ```

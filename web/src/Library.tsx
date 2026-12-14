@@ -197,7 +197,8 @@ export function Library({ items, onOpen, onEdit, onDelete, onToggleFav, onCopy, 
             ) : groups.map((g, gi) => {
               const panelId = `folder-${t}-${g.name.replace(/[^a-zA-Z0-9_-]/g, '-')}`
               // Only the first folder rendered on this page/tab opens by default.
-              const open = folderOpen[g.name] ?? (t === sections[0] && gi === 0)
+              // While filtering, open everything so a match is never hidden.
+              const open = q ? true : (folderOpen[g.name] ?? (t === sections[0] && gi === 0))
               return (
                 <div className="folder-block" key={g.name}>
                   <button

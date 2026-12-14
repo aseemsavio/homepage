@@ -6,6 +6,7 @@ mod mcp;
 mod metrics;
 mod models;
 mod observability;
+mod preview;
 
 use axum::{
     extract::{MatchedPath, Query, Request, State},
@@ -2214,6 +2215,10 @@ async fn main() {
         .route("/api/items/{id}", get(api::h_get_item).patch(api::h_update_item).delete(api::h_delete_item))
         .route("/api/items/{id}/links", post(api::h_add_link))
         .route("/api/items/{id}/links/{link_id}", axum::routing::delete(api::h_delete_link))
+        .route(
+            "/api/items/{id}/links/{link_id}/preview",
+            get(api::h_link_preview_image).post(api::h_link_preview_fetch),
+        )
         .route("/api/folders", get(api::h_list_folders).post(api::h_create_folder))
         .route("/api/folders/{id}", axum::routing::delete(api::h_delete_folder))
         .route("/api/tags", get(api::h_list_tags).post(api::h_create_tag))

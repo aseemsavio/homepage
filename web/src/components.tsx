@@ -376,6 +376,8 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
   onToggleFav: (it: Item) => void
   onCopy: (it: Item) => void
 }) {
+  const [preview, setPreview] = useState<'idle' | 'loading' | 'ok' | 'none'>('idle')
+  const primary = item.links[0]
   const sheetRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => { sheetRef.current?.focus() }, [])
   useEffect(() => {
@@ -383,6 +385,18 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
+
+  // Explicit action only: clicking here is the only way a preview fetch runs.
+  const loadPreview = async () => {
+    if (!primary || preview === 'loading') return
+    setPreview('loading')
+    try {
+      const r = await api.linkPreview(item.id, primary.id)
+      setPreview(r.preview.available ? 'ok' : 'none')
+    } catch {
+      setPreview('none')
+    }
+  }
 
   return createPortal(
     <div className="overlay" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={item.title}>
@@ -412,6 +426,24 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
 
         <div className="sheet-body detail-body">
           {item.description && <p className="detail-desc">{item.description}</p>}
+          {primary && (
+            <div className="detail-preview-wrap">
+              {preview === 'ok' ? (
+                <img
+                  className="detail-preview"
+                  src={api.linkPreviewUrl(item.id, primary.id)}
+                  alt=""
+                  loading="lazy"
+                />
+              ) : (
+                <button className="detail-preview-cta" onClick={loadPreview} disabled={preview === 'loading'}>
+                  <Icon name="image" size={15} />
+                  {preview === 'loading' ? 'Fetching preview' : preview === 'none' ? 'Try preview again' : 'Show preview'}
+                </button>
+              )}
+              {preview === 'none' && <span className="detail-preview-note">No preview available for this site</span>}
+            </div>
+          )}
           {item.tags.length > 0 && (
             <div className="chips detail-chips">
               {item.tags.map(t => <span key={t} className="tag">{t}</span>)}

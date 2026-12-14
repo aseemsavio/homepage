@@ -44,6 +44,11 @@ Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
 | Variable | Default | Purpose |
 |---|---|---|
 | `OAUTH_ALLOWED_REDIRECT_ORIGINS` | *(none)* | Comma-separated extra redirect origins (e.g. `https://cursor.example.com`) allowed at dynamic registration. Loopback and custom schemes are always allowed, as is Claude's fixed callback `https://claude.ai/api/mcp/auth_callback`; other public redirects are rejected |
+| `PREVIEW_ALLOW_PRIVATE` | `false` | Allow OpenGraph thumbnail fetches to reach loopback, RFC1918, link-local and cloud metadata addresses, so LAN links can have previews. Leave off on an internet-facing instance: previews fetch user-supplied URLs server-side |
+
+Hosted clients with a per-account callback (Gemini) do not need an env var:
+register the exact URI once with `linq oauth-client add` (see
+[AUTH.md](AUTH.md#supported-hosted-clients)).
 
 ## Observability
 
