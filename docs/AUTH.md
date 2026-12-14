@@ -40,8 +40,10 @@ Notes:
   shows who you are acting as; **Exit** ends it. Start/stop are audit-logged
   with actor, target, timestamp and request ID. Non-admins get `403` on
   `/api/users` and impersonation headers from them are ignored. When disabled,
-  impersonation headers are ignored for everyone, `/api/users` returns `403`,
-  `/api/me` reports `can_impersonate: false`, and the Users page/menu is hidden.
+  impersonation headers are ignored for everyone, `/api/me` reports
+  `can_impersonate: false`, and impersonation controls are hidden. Admins still
+  have the `/admin` Users page, user search, and user detail sheets; non-admins
+  still get `403` on `/api/users`.
 - `DISABLE_AUTH=true` creates a local dev user and is for smoke tests only.
   It is the only auth bypass. Never enable it in production.
 

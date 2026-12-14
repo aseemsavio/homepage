@@ -36,7 +36,7 @@ production. Production startup rejects placeholder `SESSION_SECRET` and
 | `SESSION_SECRET` | falls back to `OIDC_CLIENT_SECRET`, then a dev placeholder | Signs session cookies and bridge JWTs. Set a long random value (>= 16 chars, use `openssl rand -hex 32`) in production |
 | `COOKIE_SECURE` | `true` when `PUBLIC_ORIGIN` is HTTPS, else `false` | `Secure` cookie flag. When true, cookies use the `__Host-` prefix. HTTPS + `false` fails startup |
 | `ADMIN_EMAILS` | *(none)* | Comma-separated admin emails (case-insensitive) |
-| `IMPERSONATION_ENABLED` | `false` | Opt in to admin impersonation (`X-Impersonate-*` headers, `/api/users`, the `/admin` Users page). When false it is disabled for everyone, headers are ignored, and `/api/users` returns 403 |
+| `IMPERSONATION_ENABLED` | `false` | Opt in to admin impersonation (`X-Impersonate-*` headers and the Impersonate controls on the `/admin` Users page). When false it is disabled for everyone and headers are ignored; admins can still see users and basic user details |
 
 Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
 

@@ -1562,13 +1562,6 @@ pub async fn h_users(
     Extension(auth): Extension<AuthUser>,
     Query(q): Query<UsersQuery>,
 ) -> impl IntoResponse {
-    if !state.config.impersonation_enabled {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error":"impersonation disabled"})),
-        )
-            .into_response();
-    }
     if !auth.is_admin && !auth.can_impersonate {
         return (
             StatusCode::FORBIDDEN,
@@ -1576,31 +1569,59 @@ pub async fn h_users(
         )
             .into_response();
     }
-    #[derive(sqlx::FromRow, serde::Serialize)]
+    #[derive(sqlx::FromRow)]
     struct Row {
         id: Uuid,
         oidc_sub: String,
         email: String,
         display_name: Option<String>,
+        avatar_url: Option<String>,
         is_admin: bool,
-        can_impersonate: bool,
+        created_at: time::OffsetDateTime,
+        last_seen_at: Option<time::OffsetDateTime>,
+        item_count: i64,
+        link_count: i64,
+    }
+    fn ts(v: time::OffsetDateTime) -> String {
+        v.format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default()
     }
     let term = q.q.unwrap_or_default().trim().to_string();
-    let rows = if term.is_empty() {
-        sqlx::query_as::<_, Row>("SELECT id, oidc_sub, email, display_name, is_admin, can_impersonate FROM users WHERE oidc_sub <> 'dev-user' ORDER BY is_admin DESC, email LIMIT 200").fetch_all(&state.pool).await.unwrap_or_default()
-    } else {
-        let like = format!("%{}%", term);
-        sqlx::query_as::<_, Row>(
-            "SELECT id, oidc_sub, email, display_name, is_admin, can_impersonate FROM users
-             WHERE oidc_sub <> 'dev-user' AND (email ILIKE $1 OR coalesce(display_name,'') ILIKE $1)
-             ORDER BY is_admin DESC, email LIMIT 200",
-        )
-        .bind(like)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default()
-    };
-    Json(serde_json::json!({"users": rows})).into_response()
+    let like = format!("%{}%", term);
+    let rows = sqlx::query_as::<_, Row>(
+        r#"SELECT u.id, u.oidc_sub, u.email, u.display_name, u.avatar_url,
+                  u.is_admin, u.created_at, u.last_seen_at,
+                  (SELECT count(*) FROM items i WHERE i.owner_id=u.id)::bigint AS item_count,
+                  (SELECT count(*) FROM item_links l JOIN items i ON i.id=l.item_id WHERE i.owner_id=u.id)::bigint AS link_count
+           FROM users u
+           WHERE u.oidc_sub <> 'dev-user'
+             AND ($1 = '' OR u.email ILIKE $2 OR coalesce(u.display_name,'') ILIKE $2)
+           ORDER BY u.is_admin DESC, u.email LIMIT 200"#,
+    )
+    .bind(&term)
+    .bind(&like)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let users: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "oidc_sub": r.oidc_sub,
+                "email": r.email,
+                "display_name": r.display_name,
+                "avatar_url": r.avatar_url,
+                "is_admin": r.is_admin,
+                "can_impersonate": r.is_admin && state.config.impersonation_enabled,
+                "created_at": ts(r.created_at),
+                "last_seen_at": r.last_seen_at.map(ts),
+                "item_count": r.item_count,
+                "link_count": r.link_count,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({"users": users})).into_response()
 }
 
 pub async fn h_create_tag(

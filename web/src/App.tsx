@@ -118,7 +118,7 @@ export default function App() {
   }, [user])
 
   useEffect(() => {
-    if (user && path.startsWith('/admin') && !user.can_impersonate) go('/')
+    if (user && path.startsWith('/admin') && !user.is_admin) go('/')
   }, [user, path, go])
 
   useEffect(() => {
@@ -269,7 +269,7 @@ export default function App() {
                   <b>{user.display_name || user.email}</b>
                   <span>{user.email}</span>
                 </div>
-                {user.can_impersonate && (
+                {user.is_admin && (
                   <button onClick={() => { setMenu(false); go('/admin') }}>
                     <Icon name="users" size={15} /> Users
                   </button>
@@ -304,7 +304,7 @@ export default function App() {
         </div>
       )}
 
-      {onAdmin && user.can_impersonate ? (
+      {onAdmin && user.is_admin ? (
         <Admin user={user} onImpersonate={impersonate} />
       ) : onLibrary ? (
         <Library
