@@ -99,7 +99,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
     if (menuPos) { setMenuPos(null); return }
     const r = e.currentTarget.getBoundingClientRect()
     const width = 196
-    const height = 196
+    const height = 234
     let x = Math.min(r.right - width, window.innerWidth - width - 10)
     x = Math.max(10, x)
     let y = r.bottom + 6
@@ -116,10 +116,11 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
     >
       <button
         className="card-hit"
-        onClick={() => onDetail(item)}
+        onClick={() => onOpen(item)}
         onKeyDown={e => {
-          // Enter keeps the fast path: open the item, no extra click.
+          // Click and Enter open the item; Space keeps the Quick Look detail.
           if (e.key === 'Enter') { e.preventDefault(); onOpen(item) }
+          else if (e.key === ' ') { e.preventDefault(); onDetail(item) }
         }}
       >
         <span className="tile"><Icon name={item.icon} size={20} /></span>
@@ -150,6 +151,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
             style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, right: 'auto', width: 196 }}
           >
             <button onClick={() => { setMenuPos(null); onOpen(item) }}><Icon name="external" size={15} /> Open</button>
+            <button onClick={() => { setMenuPos(null); onDetail(item) }}><Icon name="eye" size={15} /> Details</button>
             <button onClick={() => { setMenuPos(null); onCopy(item) }}><Icon name="copy" size={15} /> Copy link</button>
             <button onClick={() => { setMenuPos(null); onEdit(item) }}><Icon name="edit" size={15} /> Edit</button>
             <button

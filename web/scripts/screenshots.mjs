@@ -71,7 +71,8 @@ try {
   await page.screenshot({ path: OUT + 'library-dark.png' });
 
   // Card detail sheet: description, tags, every link, primary actions.
-  await page.locator('.card-hit').first().click();
+  await page.getByLabel('More').first().click();
+  await page.getByRole('button', { name: 'Details' }).click();
   await page.waitForTimeout(500);
   await page.screenshot({ path: OUT + 'detail-dark.png' });
   await page.keyboard.press('Escape');

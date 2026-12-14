@@ -128,6 +128,26 @@ test('library tabs and edit links (add and remove)', async ({ page }) => {
   await expect(page.getByText('backup.example.com')).toHaveCount(0, { timeout: 8000 });
 });
 
+test('library card opens the link and details live in the menu', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as any
+    w.__opened = []
+    w.open = (url: string) => { w.__opened.push(url); return null }
+  });
+  await page.goto(BASE + '/library');
+  await page.getByLabel('Filter library').fill(folderName);
+  const article = page.locator('.card').filter({ hasText: 'Plex Media' }).first();
+  await expect(article).toBeVisible();
+  await article.locator('.card-hit').click();
+  await expect.poll(async () => await page.evaluate(() => (window as any).__opened.length)).toBe(1);
+  const opened = await page.evaluate(() => (window as any).__opened);
+  expect(opened[0]).toContain('plex.example.com');
+  await article.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Details' }).click();
+  await expect(page.getByRole('dialog', { name: 'Plex Media' })).toBeVisible();
+  await page.keyboard.press('Escape');
+});
+
 test('recents appear as jump back in chips', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByLabel('Search apps and links')).toBeVisible();

@@ -29,8 +29,9 @@ normalized for you (IPs, localhost and IPv6 get `http://`, domains get
 ![Library, dark](docs/assets/library-dark.png)
 
 Cards stay quiet: icon, title and one line of context, no chip soup. Click one
-for the detail sheet with the description, folder, tags, every link and its own
-tags, and a primary Open. On desktop, hovering a card shows a small cached
+to open its primary link; details live under the three-dot menu with the
+description, folder, tags, every link and its own tags, and a primary Open. On
+desktop, hovering a card shows a small cached
 OpenGraph thumbnail of its primary link, fetched by the server (loopback and
 private ranges blocked, no third-party request from your browser, nothing
 prefetched). Arrow keys move across cards and folder rows, Space opens the
