@@ -58,7 +58,7 @@ test('search pages in pages of 50', async ({ page, request }) => {
   await box.press('Enter');
   await expect(page.locator('.result-card')).toHaveCount(50);
   await page.locator('.search-pager-btn', { hasText: '2' }).click();
-  await expect(page.locator('.search-sheet-page')).toContainText('Page 2');
+  await expect(page.locator('.search-sheet-page')).toContainText('2 /');
   await expect(page.locator('.result-card').first()).toBeVisible();
 });
 
@@ -136,7 +136,6 @@ test('light and dark theme toggle', async ({ page }) => {
 });
 
 test('delete removes an item', async ({ page }) => {
-  page.on('dialog', (d) => d.accept());
   const r = await page.request.post(BASE + '/api/items/quick', { data: { url: 'delete-me.example.com', title: 'Delete Me E2E' } });
   const id = (await r.json()).item.id;
   await page.goto(BASE + '/library');
@@ -144,6 +143,7 @@ test('delete removes an item', async ({ page }) => {
   await page.waitForTimeout(800);
   await page.getByLabel('More').first().click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.locator('.confirm').getByRole('button', { name: 'Delete', exact: true }).click();
   await expect.poll(async () => {
     const res = await page.request.get(`${BASE}/api/items/${id}`);
     return res.status();

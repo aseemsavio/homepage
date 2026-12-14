@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, hostOf, type Item, type ItemLink, type RecentGroups, type SearchResponse } from './api'
+import { createPortal } from 'react-dom'
+import { api, type Item, type ItemLink, type RecentGroups, type SearchResponse } from './api'
 import { Icon } from './icons'
-import { ItemDetail } from './components'
+import { ConfirmDialog, ItemDetail } from './components'
 
 type Props = {
   recent: RecentGroups
@@ -13,14 +14,6 @@ type Props = {
   onToggleFav: (it: Item) => void
   onCopy: (it: Item) => void
   onActiveChange?: (active: boolean) => void
-}
-
-const TYPE_LABEL: Record<string, string> = {
-  app: 'Apps',
-  link: 'Links',
-  note: 'Notes',
-  bookmark: 'Bookmarks',
-  service: 'Services',
 }
 
 function pageList(page: number, pages: number): (number | 'gap')[] {
@@ -35,48 +28,33 @@ function pageList(page: number, pages: number): (number | 'gap')[] {
   return out
 }
 
-function ResultCard({ hit, index, active, onOpen, onDetail, onToggleFav, onActivate }: {
+function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCopy, onMenu }: {
   hit: { score: number; item: Item }
   index: number
   active: boolean
   onOpen: (it: Item) => void
-  onDetail: (it: Item) => void
-  onToggleFav: (it: Item) => void
   onActivate: (i: number) => void
+  onToggleFav: (it: Item) => void
+  onCopy: (it: Item) => void
+  onMenu: (e: React.MouseEvent<HTMLButtonElement>, it: Item) => void
 }) {
   const it = hit.item
-  const tags = it.tags.slice(0, 3)
   return (
     <article
       className={`result-card type-${it.type} ${active ? 'active' : ''}`}
       data-index={index}
       role="listitem"
-      style={{ animationDelay: `${Math.min(index, 10) * 24}ms` }}
+      style={{ animationDelay: `${Math.min(index, 12) * 18}ms` }}
       onMouseEnter={() => onActivate(index)}
     >
-      <button className="result-hit" onClick={() => onOpen(it)}>
-        <span className="result-icon"><Icon name={it.icon} size={18} /></span>
-        <span className="result-main">
-          <span className="result-top">
-            <span className="result-title">{it.title}</span>
-            <span className="result-type">{it.type}</span>
-          </span>
-          <span className="result-meta">
+      <button className="result-open" onClick={() => onOpen(it)} title={it.links[0]?.url || it.title}>
+        <span className="result-glyph"><Icon name={it.icon} size={18} /></span>
+        <span className="result-copy">
+          <span className="result-title">{it.title}</span>
+          <span className="result-line">
             <span className="result-folder">{it.folder_name || 'Home'}</span>
-            {tags.map(t => <span key={t} className="result-tag">#{t}</span>)}
+            {it.tags.slice(0, 3).map(t => <span key={t} className="result-tag">#{t}</span>)}
           </span>
-          {it.description && <span className="result-desc">{it.description}</span>}
-          {it.links.length > 0 && (
-            <span className="result-links">
-              {it.links.slice(0, 2).map(l => (
-                <span key={l.id} className="result-link" title={l.url}>
-                  <Icon name="external" size={9} />
-                  <span>{l.label || hostOf(l.url)}</span>
-                </span>
-              ))}
-              {it.links.length > 2 && <span className="result-more">+{it.links.length - 2}</span>}
-            </span>
-          )}
         </span>
       </button>
       <div className="result-actions">
@@ -88,8 +66,11 @@ function ResultCard({ hit, index, active, onOpen, onDetail, onToggleFav, onActiv
         >
           <Icon name="star" size={14} />
         </button>
-        <button className="iconbtn" onClick={() => onDetail(it)} aria-label="Details" title="Details">
-          <Icon name="eye" size={15} />
+        <button className="iconbtn" onClick={() => onCopy(it)} aria-label="Copy link" title="Copy link">
+          <Icon name="copy" size={14} />
+        </button>
+        <button className="iconbtn" onClick={e => onMenu(e, it)} aria-label="More actions" title="More actions">
+          <Icon name="more" size={15} />
         </button>
       </div>
     </article>
@@ -110,10 +91,12 @@ export function SearchStage({
   const [closing, setClosing] = useState(false)
   const [active, setActive] = useState(-1)
   const [detail, setDetail] = useState<Item | null>(null)
+  const [menu, setMenu] = useState<{ item: Item; x: number; y: number } | null>(null)
+  const [askDelete, setAskDelete] = useState<Item | null>(null)
 
   const localRef = useRef<HTMLInputElement | null>(null)
   const stageRef = useRef<HTMLElement | null>(null)
-  const sheetRef = useRef<HTMLDivElement | null>(null)
+  const sheetRef = useRef<HTMLElement | null>(null)
   const ctrlRef = useRef<AbortController | null>(null)
   const closeTimer = useRef<number | undefined>(undefined)
 
@@ -157,6 +140,13 @@ export function SearchStage({
     el?.scrollIntoView({ block: 'nearest' })
   }, [active])
 
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    window.addEventListener('resize', close)
+    return () => window.removeEventListener('resize', close)
+  }, [menu])
+
   const submit = (e?: React.FormEvent) => {
     e?.preventDefault()
     const term = q.trim()
@@ -184,6 +174,7 @@ export function SearchStage({
     setOpen(false)
     setClosing(true)
     setActive(-1)
+    setMenu(null)
     ctrlRef.current?.abort()
     if (closeTimer.current) window.clearTimeout(closeTimer.current)
     closeTimer.current = window.setTimeout(() => {
@@ -246,6 +237,17 @@ export function SearchStage({
     onDelete(it)
   }
 
+  const openMenu = (e: React.MouseEvent<HTMLButtonElement>, it: Item) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const width = 192
+    const height = 238
+    let x = Math.min(r.right - width, window.innerWidth - width - 12)
+    x = Math.max(12, x)
+    let y = r.bottom + 8
+    if (y + height > window.innerHeight - 12) y = Math.max(12, r.top - height - 8)
+    setMenu({ item: it, x, y })
+  }
+
   const recentEntries = useMemo(
     () => [...recent.frequent, ...recent.recent].slice(0, 5),
     [recent],
@@ -255,15 +257,12 @@ export function SearchStage({
   const total = data?.total ?? 0
   const pageSize = data?.page_size ?? 50
   const pages = Math.max(1, Math.ceil(total / pageSize))
-  const from = total === 0 ? 0 : (page - 1) * pageSize + 1
-  const to = Math.min(page * pageSize, total)
   const totalLabel = data?.total_capped ? `${total}+` : `${total}`
   const scene = useMemo(() => {
     const counts: Record<string, number> = {}
     for (const h of hits) counts[h.item.type] = (counts[h.item.type] || 0) + 1
     return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'all'
   }, [hits])
-  const sceneLabel = scene === 'all' ? 'Results' : (TYPE_LABEL[scene] || 'Results')
 
   const onMove = (e: React.PointerEvent) => {
     const el = stageRef.current
@@ -274,14 +273,16 @@ export function SearchStage({
   }
 
   const showSheet = open || closing
+  const showHead = loading || (data && total > 0)
 
   return (
-    <main className={`stage ${open ? 'active' : ''}`} onPointerMove={onMove} ref={stageRef}>
-      <div className="stage-glow" />
+    <main className={`stage ${open ? 'active' : ''}`} data-scene={scene} onPointerMove={onMove} ref={stageRef}>
+      <div className="stage-aurora" aria-hidden="true" />
+      <div className="stage-orb" aria-hidden="true" />
 
       <div className="dock">
         <form className={`search-field ${focused ? 'focused' : ''}`} onSubmit={submit} role="search">
-          <span className="lead"><Icon name="search" size={19} /></span>
+          <span className="lead"><Icon name="search" size={20} /></span>
           <input
             ref={bindRef}
             value={q}
@@ -310,19 +311,11 @@ export function SearchStage({
             <Icon name="chevron" size={18} />
           </button>
         </form>
-        {!open && (
-          <div className="dock-hint">
-            Press <b>Enter</b> to search. Typos are fine.
-          </div>
-        )}
       </div>
 
       {!open && !closing && recentEntries.length > 0 && (
         <div className="idle-recent">
-          <div className="idle-recent-head">
-            <Icon name="sparkles" size={12} />
-            Jump back in
-          </div>
+          <div className="idle-recent-head">Jump back in</div>
           <div className="idle-recent-row">
             {recentEntries.map(e => (
               <button key={e.item.id} className="recent-chip" onClick={() => onOpen(e.item)}>
@@ -342,109 +335,135 @@ export function SearchStage({
           aria-busy={loading}
           aria-live="polite"
         >
-          <header className="search-sheet-head">
-            <div>
-              <span className="eyebrow">
-                <span className="eyebrow-dot" data-scene={scene} />
-                {sceneLabel}
-              </span>
-              <h2 className="search-sheet-title">
-                {error ? (
-                  <>Search failed for <em>“{submitted}”</em></>
-                ) : loading && !data ? (
-                  <>Searching for <em>“{submitted}”</em></>
-                ) : data && total > 0 ? (
-                  <>{totalLabel} {total === 1 ? 'result' : 'results'} for <em>“{submitted}”</em></>
-                ) : data ? (
-                  <>No results for <em>“{submitted}”</em></>
-                ) : (
-                  <>Searching for <em>“{submitted}”</em></>
-                )}
-              </h2>
-              <p className="search-sheet-sub">
-                {error ? error
-                  : loading ? 'Looking across titles, links, tags and folders.'
-                  : data && total > 0 ? `Showing ${from} to ${to}${data.total_capped ? ` of the top ${total}` : ''}`
-                  : data ? 'Try a different word, or add it as a new link.'
-                  : ''}
-              </p>
-            </div>
-            {data && pages > 1 && <div className="search-sheet-page">Page {page} of {pages}</div>}
-          </header>
+          <div className="search-inner">
+            {showHead && (
+              <header className="search-head">
+                <div className="search-headline">
+                  <span className="search-sheet-title">
+                    {loading && !data ? 'Searching' : <>{totalLabel} {total === 1 ? 'result' : 'results'}</>}
+                  </span>
+                </div>
+                <div className="search-headmeta">
+                  {!loading && pages > 1 && <span className="search-sheet-page">{page} / {pages}</span>}
+                </div>
+              </header>
+            )}
 
-          {error && !loading ? (
-            <div className="search-sheet-empty">
-              <span className="empty-icon"><Icon name="zap" size={24} /></span>
-              <h3>Search failed</h3>
-              <p>{error}</p>
-              <button className="btn primary" onClick={() => submit()}>Try again</button>
-            </div>
-          ) : loading && !data ? (
-            <div className="result-grid" aria-hidden="true">
-              {[0, 1, 2, 3, 4, 5].map(i => <div className="result-skel" key={i} />)}
-            </div>
-          ) : hits.length === 0 && data ? (
-            <div className="search-sheet-empty">
-              <span className="empty-icon"><Icon name="search" size={24} /></span>
-              <h3>Nothing matched “{submitted}”</h3>
-              <p>Check the spelling, try a broader word, or add it to your library.</p>
-              <button className="btn primary" onClick={() => onAdd(submitted)}>
-                <Icon name="plus" size={15} /> Add to library
-              </button>
-            </div>
-          ) : (
-            <>
-              <div className="result-grid" role="list">
-                {hits.map((hit, i) => (
-                  <ResultCard
-                    key={hit.item.id}
-                    hit={hit}
-                    index={i}
-                    active={i === active}
-                    onOpen={onOpen}
-                    onDetail={setDetail}
-                    onToggleFav={toggleFav}
-                    onActivate={setActive}
-                  />
+            {error && !loading ? (
+              <div className="search-empty">
+                <span className="empty-orb danger"><Icon name="zap" size={24} /></span>
+                <h3>Search failed</h3>
+                <p>{error}</p>
+                <button className="btn ghost" onClick={() => submit()}>Try again</button>
+              </div>
+            ) : loading && !data ? (
+              <div className="result-grid" aria-hidden="true">
+                {[0, 1, 2, 3, 4, 5].map(i => (
+                  <div className="result-skel" key={i}>
+                    <i /><span><b /><b /></span>
+                  </div>
                 ))}
               </div>
-              {pages > 1 && (
-                <nav className="search-pager" aria-label="Search result pages">
-                  <button
-                    className="search-pager-btn"
-                    disabled={page === 1}
-                    onClick={() => goPage(page - 1)}
-                    aria-label="Previous page"
-                  >
-                    <Icon name="chevronleft" size={15} />
-                  </button>
-                  {pageList(page, pages).map((p, i) =>
-                    p === 'gap' ? (
-                      <span className="search-pager-gap" key={`g${i}`}>…</span>
-                    ) : (
-                      <button
-                        key={p}
-                        className="search-pager-btn"
-                        aria-current={p === page ? 'page' : undefined}
-                        onClick={() => goPage(p)}
-                      >
-                        {p}
-                      </button>
-                    ),
-                  )}
-                  <button
-                    className="search-pager-btn"
-                    disabled={page === pages}
-                    onClick={() => goPage(page + 1)}
-                    aria-label="Next page"
-                  >
-                    <Icon name="chevron" size={15} />
-                  </button>
-                </nav>
-              )}
-            </>
-          )}
+            ) : hits.length === 0 && data ? (
+              <div className="search-empty">
+                <span className="empty-orb"><Icon name="search" size={24} /></span>
+                <h3>Nothing for “{submitted}”</h3>
+                <button className="btn primary" onClick={() => onAdd(submitted)}>
+                  <Icon name="plus" size={15} /> Add link
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="result-grid" role="list">
+                  {hits.map((hit, i) => (
+                    <ResultCard
+                      key={hit.item.id}
+                      hit={hit}
+                      index={i}
+                      active={i === active}
+                      onOpen={onOpen}
+                      onActivate={setActive}
+                      onToggleFav={toggleFav}
+                      onCopy={onCopy}
+                      onMenu={openMenu}
+                    />
+                  ))}
+                </div>
+                {pages > 1 && (
+                  <nav className="search-pager" aria-label="Search result pages">
+                    <button
+                      className="search-pager-btn"
+                      disabled={page === 1}
+                      onClick={() => goPage(page - 1)}
+                      aria-label="Previous page"
+                    >
+                      <Icon name="chevronleft" size={15} />
+                    </button>
+                    {pageList(page, pages).map((p, i) =>
+                      p === 'gap' ? (
+                        <span className="search-pager-gap" key={`g${i}`}>…</span>
+                      ) : (
+                        <button
+                          key={p}
+                          className="search-pager-btn"
+                          aria-current={p === page ? 'page' : undefined}
+                          onClick={() => goPage(p)}
+                        >
+                          {p}
+                        </button>
+                      ),
+                    )}
+                    <button
+                      className="search-pager-btn"
+                      disabled={page === pages}
+                      onClick={() => goPage(page + 1)}
+                      aria-label="Next page"
+                    >
+                      <Icon name="chevron" size={15} />
+                    </button>
+                  </nav>
+                )}
+              </>
+            )}
+          </div>
         </section>
+      )}
+
+      {menu && createPortal(
+        <>
+          <div className="menu-backdrop" onClick={() => setMenu(null)} />
+          <div
+            className="menu result-menu"
+            style={{ position: 'fixed', left: menu.x, top: menu.y, right: 'auto', width: 192 }}
+            role="menu"
+          >
+            <button onClick={() => { setMenu(null); onOpen(menu.item) }}>
+              <Icon name="external" size={15} /> Open
+            </button>
+            <button onClick={() => { setMenu(null); onCopy(menu.item) }}>
+              <Icon name="copy" size={15} /> Copy link
+            </button>
+            <button onClick={() => { setMenu(null); setDetail(menu.item) }}>
+              <Icon name="eye" size={15} /> Details
+            </button>
+            <button onClick={() => { setMenu(null); onEdit(menu.item) }}>
+              <Icon name="edit" size={15} /> Edit
+            </button>
+            <button className="danger" onClick={() => { setMenu(null); setAskDelete(menu.item) }}>
+              <Icon name="trash" size={15} /> Delete
+            </button>
+          </div>
+        </>,
+        document.body
+      )}
+
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${askDelete.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(null)}
+          onConfirm={() => { const it = askDelete; setAskDelete(null); removeHit(it) }}
+        />
       )}
 
       {detail && (

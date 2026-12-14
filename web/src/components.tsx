@@ -17,6 +17,35 @@ function cardSubtitle(item: Item) {
   return item.description || (item.type === 'app' ? 'App' : 'Link')
 }
 
+/** A deliberate confirmation for destructive actions. */
+export function ConfirmDialog({ title, body, confirmLabel = 'Delete', onConfirm, onCancel }: {
+  title: string
+  body?: string
+  confirmLabel?: string
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+  return createPortal(
+    <div className="overlay confirm-overlay" onMouseDown={onCancel} role="dialog" aria-modal="true" aria-label={title}>
+      <div className="confirm" onMouseDown={e => e.stopPropagation()}>
+        <span className="confirm-icon"><Icon name="trash" size={22} /></span>
+        <h3>{title}</h3>
+        {body && <p>{body}</p>}
+        <div className="confirm-actions">
+          <button className="btn ghost" onClick={onCancel}>Cancel</button>
+          <button className="btn danger-solid" onClick={onConfirm}>{confirmLabel}</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  )
+}
+
 export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, onPreview, onPreviewEnd, index = 0 }: {
   item: Item
   onOpen: (it: Item) => void
@@ -31,6 +60,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
 }) {
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [askDelete, setAskDelete] = useState(false)
   const previewTimer = useRef<number | undefined>(undefined)
 
   // Desktop only: a short dwell before anything is fetched, so sweeping the
@@ -124,18 +154,26 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
             <button onClick={() => { setMenuPos(null); onEdit(item) }}><Icon name="edit" size={15} /> Edit</button>
             <button
               className="danger"
-              onClick={() => {
-                setMenuPos(null)
-                if (!confirm(`Delete ${item.title}?`)) return
-                setRemoving(true)
-                setTimeout(() => onDelete(item), 160)
-              }}
+              onClick={() => { setMenuPos(null); setAskDelete(true) }}
             >
               <Icon name="trash" size={15} /> Delete
             </button>
           </div>
         </>,
         document.body
+      )}
+
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${item.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(false)}
+          onConfirm={() => {
+            setAskDelete(false)
+            setRemoving(true)
+            window.setTimeout(() => onDelete(item), 160)
+          }}
+        />
       )}
     </article>
   )
@@ -153,6 +191,7 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
   onCopy: (it: Item) => void
 }) {
   const sheetRef = useRef<HTMLDivElement | null>(null)
+  const [askDelete, setAskDelete] = useState(false)
   useEffect(() => { sheetRef.current?.focus() }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -179,7 +218,7 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
           <button
             className="iconbtn danger-ink"
             aria-label="Delete"
-            onClick={() => { if (confirm(`Delete ${item.title}?`)) { onClose(); onDelete(item) } }}
+            onClick={() => setAskDelete(true)}
           >
             <Icon name="trash" size={16} />
           </button>
@@ -232,6 +271,14 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
           <button className="btn primary" onClick={() => { onClose(); onOpen(item) }}>Open</button>
         </div>
       </div>
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${item.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(false)}
+          onConfirm={() => { setAskDelete(false); onClose(); onDelete(item) }}
+        />
+      )}
     </div>,
     document.body
   )
@@ -596,6 +643,7 @@ export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
   const [addOpen, setAddOpen] = useState(false)
   const [adding, setAdding] = useState(false)
   const [linkErr, setLinkErr] = useState('')
+  const [askDelete, setAskDelete] = useState(false)
   const urlRef = useRef<HTMLInputElement | null>(null)
   const parse = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean)
 
@@ -743,15 +791,22 @@ export function EditSheet({ item, onClose, onSaved, onDeleted, onToast }: {
         </div>
 
         <div className="sheet-foot">
-          <button
-            className="btn danger"
-            onClick={async () => { if (confirm(`Delete ${item.title}?`)) { await api.remove(item.id); onDeleted(item.id) } }}
-          >
-            Delete
-          </button>
+          <button className="btn danger" onClick={() => setAskDelete(true)}>Delete</button>
           <button className="btn primary" onClick={save} disabled={busy}>{busy ? 'Saving' : 'Save'}</button>
         </div>
       </div>
+      {askDelete && (
+        <ConfirmDialog
+          title={`Delete ${item.title}?`}
+          body="This cannot be undone."
+          onCancel={() => setAskDelete(false)}
+          onConfirm={async () => {
+            setAskDelete(false)
+            await api.remove(item.id)
+            onDeleted(item.id)
+          }}
+        />
+      )}
     </div>
   )
 }
