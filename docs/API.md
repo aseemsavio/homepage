@@ -7,7 +7,7 @@ Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
 
 ```
 GET    /api/me                                   # current/effective user, impersonation state
-GET    /api/users?q=                             # admin only when IMPERSONATION_ENABLED=true (403 otherwise)
+GET    /api/users?q=                             # admin only (403 otherwise); basic user info + counts
 GET    /api/items?folder=&type=app|link&tag=&favorite=
 GET    /api/version                               # running build: {version, repo, git_sha?}
 GET    /api/items/{id}
@@ -46,8 +46,9 @@ response reports `total_capped: true` and the UI shows `500+`. Blank `q`,
 Impersonation: off by default. When `IMPERSONATION_ENABLED=true`, admins send
 `X-Impersonate-Email` (or `-Sub`, `-User-Id`); the `/admin` Users page does
 this from the UI with a banner and Exit. When off, impersonation headers are
-ignored, `/api/users` returns `403`, and `/api/me` reports
-`can_impersonate: false`.
+ignored, `/api/me` reports `can_impersonate: false`, and the UI hides
+impersonation controls while admins can still browse `/api/users` and view
+basic user information. Non-admins get `403`.
 
 ## MCP (`POST /mcp`, Streamable HTTP)
 

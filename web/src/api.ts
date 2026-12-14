@@ -3,6 +3,7 @@ export type Item = { id: string; folder_id: string | null; folder_name: string |
 export type Folder = { id: string; name: string; color: string | null; icon: string | null; sort_order: number; is_default: boolean }
 export type Tag = { id: string; name: string; color: string | null }
 export type User = { id: string; sub: string; effective_id: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; impersonating: string | null; via: string }
+export type AdminUser = { id: string; oidc_sub: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; created_at: string; last_seen_at: string | null; item_count: number; link_count: number }
 export type RecentEntry = { item: Item; link_id: string; access_count?: number }
 export type RecentGroups = { frequent: RecentEntry[]; recent: RecentEntry[]; count: number }
 export type SearchHit = { score: number; item: Item }
@@ -51,7 +52,7 @@ export const api = {
   version: () => req<{version: string; repo: string; git_sha?: string}>('/api/version'),
   linkPreview: (itemId: string, linkId: string) => req<{preview: {available: boolean; reason?: string}}>(`/api/items/${itemId}/links/${linkId}/preview`, { method: 'POST' }),
   linkPreviewUrl: (itemId: string, linkId: string) => `/api/items/${itemId}/links/${linkId}/preview`,
-  users: (q?: string) => req<{users: any[]}>(`/api/users${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  users: (q?: string) => req<{users: AdminUser[]}>(`/api/users${q ? `?q=${encodeURIComponent(q)}` : ''}`),
 }
 
 export function hostOf(u: string) { try { return new URL(u).hostname.replace(/^www\./,'') } catch { return u } }

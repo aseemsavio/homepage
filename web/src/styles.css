@@ -1150,10 +1150,13 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
   animation: rowIn 0.32s var(--ease) both;
   transition: background 0.16s, transform 0.18s var(--ease), box-shadow 0.18s;
 }
-.user-row:hover:not(:disabled) { background: var(--surface); transform: translateX(2px); box-shadow: inset 0 0 0 1px var(--line-strong); }
-.user-row:disabled { cursor: default; }
+.user-row:hover { background: var(--surface); transform: translateX(2px); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .user-row.self { background: color-mix(in srgb, var(--bg) 35%, var(--elev)); }
 .user-row.active { background: var(--green-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 40%, transparent); }
+.user-row-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+  padding: 0; text-align: left; color: inherit; border-radius: 6px;
+}
 .user-avatar {
   flex: none; width: 38px; height: 38px; border-radius: 50%;
   display: grid; place-items: center;
@@ -1184,8 +1187,54 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
   font-size: 10px; font-weight: 700; letter-spacing: 1.1px; text-transform: uppercase;
   color: var(--ink-3); transition: color 0.16s;
 }
-.user-row:hover:not(:disabled) .user-act { color: var(--green-text); }
 .user-row.active .user-act, .user-row.self .user-act { color: var(--ink-2); }
+.user-row-chev { flex: none; display: grid; place-items: center; color: var(--ink-3); transition: color 0.16s; }
+.user-row:hover .user-row-chev { color: var(--ink-2); }
+.impersonate-btn {
+  flex: none; display: inline-flex; align-items: center; gap: 4px;
+  height: 30px; padding: 0 11px 0 13px; border-radius: var(--pill);
+  background: var(--surface); color: var(--ink-2);
+  font-size: 10px; font-weight: 700; letter-spacing: 1.1px; text-transform: uppercase;
+  transition: background 0.16s, color 0.16s, box-shadow 0.16s, transform 0.12s;
+}
+.impersonate-btn:hover { background: var(--surface-2); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.impersonate-btn:active { transform: scale(0.96); }
+
+/* User detail sheet */
+.user-sheet { max-width: 520px; }
+.user-detail-head { padding-bottom: 2px; align-items: flex-start; }
+.user-detail-head .detail-sub { text-transform: none; letter-spacing: 0; font-size: 12.5px; font-weight: 500; }
+.user-avatar-lg { width: 46px; height: 46px; font-size: 14px; }
+.user-detail-body { display: grid; gap: 14px; padding-top: 14px; }
+.user-detail-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.role-badge {
+  display: inline-flex; align-items: center;
+  padding: 2px 8px; border-radius: 4px;
+  background: var(--surface); color: var(--ink-2);
+  font-size: 9px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase;
+}
+.role-badge.admin { background: var(--green); color: var(--green-ink); }
+.user-info-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+  border-radius: var(--radius); overflow: hidden;
+  background: var(--line);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.user-info-cell {
+  min-width: 0; display: grid; gap: 3px; align-content: start;
+  padding: 11px 12px; background: var(--elev);
+}
+.user-info-cell .k {
+  font-size: 9px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase;
+  color: var(--ink-3);
+}
+.user-info-cell .v {
+  font-size: 13px; color: var(--ink); overflow-wrap: anywhere;
+}
+.user-info-cell .v.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; line-height: 1.45; color: var(--ink-2);
+}
 .user-skeleton { pointer-events: none; }
 .shimmer-circle { background: linear-gradient(90deg, var(--surface) 25%, var(--surface-2) 37%, var(--surface) 63%); background-size: 400% 100%; animation: shimmer 1.3s linear infinite; }
 .sbar {
@@ -1209,6 +1258,11 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
 @media (max-width: 720px) {
   .lib-search.user-search, .lib-search.user-search:focus-within { width: 100%; }
 }
-@media (max-width: 520px) {
-  .ua-label { display: none; }
+@media (max-width: 560px) {
+  .user-info-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .user-row { gap: 8px; padding: 10px; }
+  .user-row-main { gap: 10px; }
+  .impersonate-btn { padding: 0 9px; }
 }

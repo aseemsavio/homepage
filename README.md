@@ -131,8 +131,9 @@ your groups, your lifecycle, your IdP. Not ours.
   mobile layout.
 - **Three-step add flow**, folder and tag creation inline on Enter, icon
   picker with pinned search.
-- **Admin page** at `/admin` with user search and audited impersonation when
-  `IMPERSONATION_ENABLED=true` (off by default).
+- **Admin page** at `/admin` with user search and user detail sheets; audited
+  impersonation controls appear only when `IMPERSONATION_ENABLED=true` (off by
+  default).
 - **Dark by default**, light on toggle, reduced-motion respected.
 - **Version you can see**: `linq vX.Y.Z` in the account menu and the library
   footer, linking back to this repo. The version is baked in from the release

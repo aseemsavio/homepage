@@ -243,27 +243,31 @@ def main():
 
     # Impersonation is off by default; scoped check runs only when enabled and a second user exists.
     st, _, me = c.json("GET", "/api/me")
-    if me.get("user", {}).get("can_impersonate"):
+    can_impersonate = me.get("user", {}).get("can_impersonate") is True
+    if can_impersonate:
         print("INFO  impersonation enabled on this instance")
     else:
         check("impersonation default off", st == 200 and me.get("user", {}).get("can_impersonate") is False)
         st_u, _, _ = c.json("GET", "/api/users")
-        check("/api/users 403 when impersonation off", st_u == 403, str(st_u))
-    st, _, users = c.json("GET", "/api/users?q=admin@")
-    others = [u for u in users.get("users", []) if u.get("email") and u.get("email") != "dev@localhost"]
-    if others:
-        tmail = others[0]["email"]
-        st, _, scoped = c.json("POST", "/api/items/quick", {"url": "scoped.example.com/app", "title": "Scoped Target Item"}, {"X-Impersonate-Email": tmail})
-        scoped_item = scoped.get("item", {})
-        check("impersonated create lands in target scope", bool(scoped_item.get("id")))
-        if scoped_item.get("id"):
-            st2, _, _ = c.json("GET", f"/api/items/{scoped_item['id']}")
-            check("item not visible to non-owner (scoped 404)", st2 == 404, str(st2))
-            st3, _, got = c.json("GET", f"/api/items/{scoped_item['id']}", None, {"X-Impersonate-Email": tmail})
-            check("item visible when impersonating owner", st3 == 200 and got.get("item", {}).get("id") == scoped_item["id"])
-            c.json("DELETE", f"/api/items/{scoped_item['id']}", None, {"X-Impersonate-Email": tmail})
+        check("/api/users available to admin when impersonation off", st_u == 200, str(st_u))
+    if can_impersonate:
+        st, _, users = c.json("GET", "/api/users?q=admin@")
+        others = [u for u in users.get("users", []) if u.get("email") and u.get("email") != "dev@localhost"]
+        if others:
+            tmail = others[0]["email"]
+            st, _, scoped = c.json("POST", "/api/items/quick", {"url": "scoped.example.com/app", "title": "Scoped Target Item"}, {"X-Impersonate-Email": tmail})
+            scoped_item = scoped.get("item", {})
+            check("impersonated create lands in target scope", bool(scoped_item.get("id")))
+            if scoped_item.get("id"):
+                st2, _, _ = c.json("GET", f"/api/items/{scoped_item['id']}")
+                check("item not visible to non-owner (scoped 404)", st2 == 404, str(st2))
+                st3, _, got = c.json("GET", f"/api/items/{scoped_item['id']}", None, {"X-Impersonate-Email": tmail})
+                check("item visible when impersonating owner", st3 == 200 and got.get("item", {}).get("id") == scoped_item["id"])
+                c.json("DELETE", f"/api/items/{scoped_item['id']}", None, {"X-Impersonate-Email": tmail})
+        else:
+            print("SKIP  scoped impersonation check (no second user in DB)")
     else:
-        print("SKIP  scoped impersonation check (no second user in DB)")
+        print("SKIP  scoped impersonation check (impersonation disabled)")
 
     # Cleanup MCP item
     if mcp_id:

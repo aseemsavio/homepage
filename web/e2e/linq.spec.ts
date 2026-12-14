@@ -165,21 +165,20 @@ test('recents appear as jump back in chips', async ({ page }) => {
   expect(n).toBeLessThanOrEqual(5);
 });
 
-test('admin users page only when impersonation is enabled', async ({ page }) => {
+test('admin users page, detail sheet, and impersonation only when enabled', async ({ page }) => {
   const me = await (await page.request.get(BASE + '/api/me')).json();
-  if (!me.user?.can_impersonate) {
-    await page.goto('/admin');
-    await expect(page.getByLabel('Search apps and links')).toBeVisible();
-    await expect(page.getByLabel('Search users')).toHaveCount(0);
-    return;
-  }
   await page.goto('/admin');
   await expect(page.getByLabel('Search users')).toBeVisible();
+  if (!me.user?.can_impersonate) {
+    await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
+    await expect(page.locator('.impersonate-btn')).toHaveCount(0);
+    return;
+  }
   await page.getByLabel('Search users').fill('admin@');
   await page.waitForTimeout(700);
   const row = page.locator('.user-row', { hasText: 'admin@homelab.local' }).first();
   if (await row.count()) {
-    await row.click();
+    await row.locator('.impersonate-btn').click();
     await page.waitForTimeout(800);
     await expect(page.getByText('admin@homelab.local').first()).toBeVisible();
     await page.getByRole('button', { name: 'Exit', exact: true }).click();
