@@ -1,69 +1,72 @@
 # linq
 
-A self-hosted links and bookmarks manager for people who have too many URLs.
-One static Rust binary (~7.4 MiB image): React UI, REST API, and an MCP server
-for AI clients in the same process. No images, no accounts of its own, no
-shared state. **OIDC SSO only.**
+A self-hosted bookmark and link manager written in Rust. Runs as a single
+static binary with a React UI, a REST API, and an MCP server for AI clients. No
+images, no local accounts, no shared state. Identity comes from your own OIDC
+provider.
 
 ![Home palette, dark](docs/assets/home-recents-dark.png)
 
-## Find anything in one pause
+## Home
 
-Home is a command palette, not a grid of cards. It shows your 3 most used and
-2 last used items. Type a word and press Enter to search titles, notes, folders,
-tags, labels, link tags and URLs. Typos are fine. The bar glides to the top and
-results rise from the bottom, 10 at a time, with a quiet pager. Up/Down move
-between results and Enter opens the active one. Search state lives in the URL
-(`/?q=term`), so back/forward restores it and opening a result or pressing
-Escape returns to a clean main palette. Hovering a result on desktop shows the
-same cached, server-fetched page preview as library cards.
+Home is a command palette. It opens with your three most used items and two
+most recently used. Start typing to search titles, notes, folders, tags, link
+labels and URLs. Typo tolerance is on. Up and Down move through results, Enter
+opens the highlighted one, Left and Right switch between its links, and Escape
+returns to the empty state. Desktops show a cached preview of the hovered item.
+Search terms stay in the URL, so refresh and back/forward behave.
 
-Paste a link, IP address, localhost or domain and the bar offers to create it
-instead. Enter opens the existing add flow with the URL normalized and the link
-field focused; the title is pre-filled from the page title (or hostname as a
-fallback) while staying editable. Choose Search instead if you meant to search
-the text.
+Paste a URL, IP, `localhost`, or hostname and linq offers to add it. Existing
+URLs open the item. New URLs go through the add form with the URL normalized
+and the title prefilled from the page.
 
 ![Search, dark](docs/assets/home-search-dark.png)
 
-Items group many links: direct IP, VPN address, public URL. Each link carries
-its own label, icon and tags, one is marked primary, and every URL is
-normalized for you (IPs, localhost and IPv6 get `http://`, domains get
-`https://`, existing schemes are preserved).
+## Library
+
+An item collects all the addresses that point to the same thing: direct IP,
+VPN address, public URL. Each link has its own label, icon, and tags. One link
+is marked primary and opens on click. URLs are normalized on save: IPs,
+`localhost`, and IPv6 get `http://`, domains get `https://`, existing schemes
+are kept.
 
 ![Library, dark](docs/assets/library-dark.png)
 
-Cards stay quiet: icon, title and one line of context, no chip soup. Click one
-to open its primary link; details live under the three-dot menu with the
-description, folder, tags, every link and its own tags, and a primary Open. On
-desktop, hovering a card shows a small cached
-OpenGraph thumbnail of its primary link, fetched by the server (loopback and
-private ranges blocked, no third-party request from your browser, nothing
-prefetched). Arrow keys move across cards and folder rows, Space opens the
-detail sheet, Enter opens the item immediately, Home and End jump to the ends.
-Folders start collapsed with just their name and count, except the first one,
-and a persistent favorite marker survives without hovering.
+Cards show an icon, a title, and a single line of context. Details live in the
+item sheet: description, folder, tags, every link and its tags, and a primary
+Open button. Hovering a card shows a server-fetched OpenGraph thumbnail of the
+primary link. Private and loopback ranges are blocked by default, so the
+browser never talks to third-party sites. The library also has All, Apps,
+Links, and Favorites tabs, collapsible folders, pagination, and keyboard
+navigation.
 
 ![Item detail, dark](docs/assets/detail-dark.png)
 
-## MCP: give your AI client your links
+## AI agents and MCP
 
-linq ships a Streamable HTTP MCP server at `/mcp`. It is a first-class client
-of the same database your UI uses, so an agent can find and change real
-bookmarks instead of guessing URLs.
+linq exposes a Streamable HTTP MCP server at `/mcp`. Agents work against the
+same database as the UI, so they can search, create, update, and delete real
+bookmarks instead of inventing URLs.
 
 Tools: `list_items`, `search_items`, `get_item`, `create_item`, `quick_create`,
 `update_item`, `delete_item`, `add_link`, `list_folders`, `create_folder`,
 `list_tags`, `get_stats`.
 
-Authentication is a built-in OAuth 2.1 bridge: no PATs, no API keys in config
-files, no tokens to rotate. An unauthenticated call returns `401` plus a
-`WWW-Authenticate` pointer to discovery. The client registers dynamically with
-PKCE, you sign in at your own IdP, and you approve an explicit consent screen
-(client name, redirect host, scopes) before any token exists. Your IdP Bearer
-tokens also work directly.
+MCP clients authenticate through a built-in OAuth 2.1 flow with PKCE and
+dynamic client registration. An unauthenticated call returns `401` with
+discovery metadata, the client registers, the user signs in at your IdP, and
+linq shows a consent screen with the client name, redirect host, and scopes
+before issuing a token. No personal access tokens to create or rotate. Your
+IdP's Bearer tokens also work directly.
 
-Point any MCP client at your instance:
+Point any MCP client at `https://linq.example.com/mcp`:
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http linq https://linq.example.com/mcp
+# then run /mcp and sign in
+```
 
 **Cursor** (`~/.cursor/mcp.json`)
 
@@ -73,13 +76,6 @@ Point any MCP client at your instance:
     "linq": { "url": "https://linq.example.com/mcp" }
   }
 }
-```
-
-**Claude Code**
-
-```bash
-claude mcp add --transport http linq https://linq.example.com/mcp
-# then run /mcp and sign in
 ```
 
 **OpenCode** (`opencode.json`)
@@ -92,162 +88,125 @@ claude mcp add --transport http linq https://linq.example.com/mcp
 }
 ```
 
-Then run `/mcps` and sign in. Use `http://localhost:3000/mcp` for a local
-instance. Only if your client cannot do OAuth: put extra redirect origins in
-`OAUTH_ALLOWED_REDIRECT_ORIGINS` (loopback and custom schemes are always
-allowed). Recents stay UI-only; MCP never sees them.
+If a client cannot perform OAuth, add its redirect origins to
+`OAUTH_ALLOWED_REDIRECT_ORIGINS`. Loopback and custom schemes are allowed by
+default. Recents are never exposed over MCP.
 
-## Security: OIDC only, by design
+## Security
 
-linq has **no password database**. There is no signup form, no reset flow, no
-hash to leak. Identity is delegated to an OpenID Connect provider you already
-trust, and linq only ever holds a session cookie and short-lived tokens.
+linq has no password database. There is no signup form, no reset flow, and no
+hash to steal. Authentication is delegated to an OpenID Connect provider you
+control, so MFA, passkeys, lockout, recovery, and account lifecycle stay with
+the IdP your security team already audits.
 
-- No local credentials means no credential store to breach, no password
-  spraying surface, no "we hashed it badly in 2019" incident.
-- MFA, passkeys, lockout, recovery and joiner/mover/leaver stay in the IdP
-  your security team already audits.
-- Tokens are validated strictly: JWKS signature, issuer, expiry and audience
-  (`OIDC_CLIENT_ID` plus `OIDC_EXTRA_AUDIENCES`). Unverified emails are
-  rejected unless you explicitly opt out.
-- Sessions are `HttpOnly; SameSite=Lax` cookies with the `__Host-` prefix over
-  HTTPS, signed by `SESSION_SECRET`; production startup refuses placeholder
-  secrets and `COOKIE_SECURE=false` on an HTTPS origin.
-- Two roles: **user** (own data only) and **admin** (via `ADMIN_EMAILS` or an
-  exact role from `OIDC_ADMIN_ROLES`). Role matching is exact, never a
-  substring. Admin impersonation is opt-in (`IMPERSONATION_ENABLED=true`,
-  off by default); when enabled it shows a banner and writes actor, target,
-  timestamp and request id to the audit log. Non-admins get `403`.
+- ID tokens and access tokens are validated against the provider's JWKS, issuer,
+  expiry, and audience. Unverified email addresses are rejected unless
+  explicitly allowed.
+- Sessions are signed `HttpOnly` cookies with `SameSite=Lax`. Over HTTPS they
+  use the `__Host-` prefix. Production startup refuses placeholder secrets and
+  refuses `COOKIE_SECURE=false` on an HTTPS origin.
+- Two roles: users see only their own data; admins are defined by exact email
+  match or exact IdP role match. Admin impersonation is off by default. When
+  enabled it is audited and rejected for non-admins with `403`.
+- Security headers and Origin checks run on every request. Logs and metrics
+  never include tokens, cookies, user identities, or raw paths.
+- Preview fetching refuses loopback, RFC1918, link-local, and cloud metadata
+  addresses unless `PREVIEW_ALLOW_PRIVATE=true`.
 
-Tested first-class with Zitadel, which is bundled in `docker-compose.yml`.
-Anything standards-compliant works by changing environment variables:
-Keycloak, Authentik, Pocket ID, Okta, Entra ID, Auth0, Google. Your users,
-your groups, your lifecycle, your IdP. Not ours.
-
-## Everything else that matters
-
-- **Library** with All / Apps / Links / Favorites tabs, collapsible folder
-  sections, 12 / 24 / 48 per-type pagination, keyboard navigation and a 390 px
-  mobile layout.
-- **Three-step add flow**, folder and tag creation inline on Enter, icon
-  picker with pinned search.
-- **Admin page** at `/admin` with user search and user detail sheets; audited
-  impersonation controls appear only when `IMPERSONATION_ENABLED=true` (off by
-  default).
-- **Dark by default**, light on toggle, reduced-motion respected.
-- **Version you can see**: `linq vX.Y.Z` in the account menu and the library
-  footer, linking back to this repo. The version is baked in from the release
-  tag at image build time, so it matches the container you are running.
-- **Ops built in**: JSON logs with request and trace ids (WARN/ERROR only, no
-  per-request INFO line), gzip on JSON responses, Prometheus `/metrics` with
-  matched-route labels only, optional OTLP tracing, `/healthz`, `/readyz` with a
-  real `SELECT 1`, security headers, Origin checks, graceful SIGTERM shutdown,
-  `linq healthcheck` probe.
-- **Small on purpose**: read-only container as UID 10001, no shell, no
-  package manager, no cron, no Redis, no sidecars.
-
-## Quickstart
-
-Docker with Compose is all you need. Zitadel and Postgres are included.
-
-```bash
-git clone https://github.com/aseemsavio/linq.git
-cd linq
-cp .env.example .env
-docker compose up -d --build
-curl http://localhost:3000/healthz        # ok
-```
-
-| URL | What |
-|---|---|
-| http://localhost:3000 | linq |
-| http://localhost:8080/ui/console | Zitadel console |
-| `postgres://postgres:postgres@localhost:5432` | Postgres (loopback) |
-
-Then, once, in the Zitadel console (`zitadel-admin@zitadel.localhost` /
-`Password1!`, local dev only):
-
-1. Create org `homelab`, project `linq`, OIDC app `linq-web` with response type
-   **Code**, PKCE on, grants `authorization_code` + `refresh_token`.
-2. Redirect URIs: `http://localhost:3000/auth/callback` and
-   `http://localhost:3000/oauth/callback`.
-3. Copy client id and secret into `.env` as `OIDC_CLIENT_ID` and
-   `OIDC_CLIENT_SECRET`, then `docker compose up -d app`.
-4. Create users with a verified email. Put the admin's email in `ADMIN_EMAILS`
-   and restart.
-
-Sign in with **Sign in with SSO**. Full walkthrough and other providers:
-[docs/AUTH.md](docs/AUTH.md).
+Tested with Zitadel. Keycloak, Authentik, Pocket ID, Okta, Entra ID, Auth0,
+and Google work with environment changes. See [docs/AUTH.md](docs/AUTH.md).
 
 ## Configuration
 
-Everything is an environment variable. Full reference with notes:
+Everything is configured through environment variables. Full notes are in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+### Core
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | `postgres://linq:linq@localhost:5432/linq` | Postgres connection string |
 | `BIND_ADDR` | `0.0.0.0:3000` | Listen address |
-| `PUBLIC_ORIGIN` | `http://localhost:3000` | Canonical external origin. HTTPS enables production guards, secure cookies, HSTS |
-| `APP_ENV` | `development` | `production` enforces strict startup checks |
-| `DISABLE_AUTH` | `false` | Local smoke tests only. Never in production |
-| `OIDC_ISSUER` | none | Browser-facing issuer URL (must equal discovery `iss`) |
-| `OIDC_ISSUER_INTERNAL` | none | In-cluster issuer for server-side calls, e.g. `http://zitadel:8080` |
-| `OIDC_CLIENT_ID` | none | Client id, also the expected token audience |
-| `OIDC_CLIENT_SECRET` | none | Client secret |
-| `OIDC_REDIRECT_URI` | `{PUBLIC_ORIGIN}/auth/callback` | Must match the IdP registration |
-| `OIDC_SCOPES` | `openid profile email offline_access` | Requested scopes |
-| `OIDC_EXTRA_AUDIENCES` | none | Extra accepted audiences, comma separated |
-| `OIDC_ADMIN_ROLES` | `admin` | Exact role names granting admin |
-| `OIDC_ALLOW_UNVERIFIED_EMAIL` | `false` | Do not enable in production |
-| `SESSION_SECRET` | dev placeholder | Signs session cookies and bridge JWTs. `openssl rand -hex 32` |
-| `COOKIE_SECURE` | `true` on HTTPS origin | Secure cookie flag |
-| `ADMIN_EMAILS` | none | Comma-separated admin emails |
-| `OAUTH_ALLOWED_REDIRECT_ORIGINS` | none | Extra MCP client redirect origins |
-| `LOG_FORMAT` / `LOG_LEVEL` | `json` / `info` | Logging |
-| `LINQ_VERSION` | from the build tag | Version shown in the UI, `/metrics` and MCP. Release images bake it in; set only to override |
-| `METRICS_TOKEN` | none | Bearer required for `/metrics` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Enables OTLP tracing |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf`, `http/json`, `grpc` |
-| `OTEL_SERVICE_NAME` | `linq` | `service.name` |
-| `OTEL_RESOURCE_ATTRIBUTES` | none | Extra resource attributes, `k=v` |
-| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Sampler and `OTEL_TRACES_SAMPLER_ARG` |
+| `PUBLIC_ORIGIN` | `http://localhost:3000` | Canonical external origin. HTTPS enables production guards, secure cookies, and HSTS |
+| `APP_ENV` | `development` | Set `production` for strict startup checks |
+| `DISABLE_AUTH` | `false` | Local smoke tests only. Never use in production |
 
-### Kubernetes and scaling
+### OpenID Connect
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OIDC_ISSUER` | none | Browser-facing issuer URL, must match discovery `iss` |
+| `OIDC_ISSUER_INTERNAL` | none | In-cluster issuer for server-side calls, e.g. `http://zitadel:8080` |
+| `OIDC_CLIENT_ID` | none | Client ID and expected token audience |
+| `OIDC_CLIENT_SECRET` | none | Client secret |
+| `OIDC_REDIRECT_URI` | `{PUBLIC_ORIGIN}/auth/callback` | Must match the URI registered at the IdP |
+| `OIDC_SCOPES` | `openid profile email offline_access` | Requested scopes |
+| `OIDC_EXTRA_AUDIENCES` | none | Additional accepted token audiences, comma separated |
+| `OIDC_ADMIN_ROLES` | `admin` | Exact role names that grant admin, comma separated |
+| `OIDC_ALLOW_UNVERIFIED_EMAIL` | `false` | Allow logins without `email_verified`. Do not enable in production |
+
+### Sessions and roles
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SESSION_SECRET` | falls back to `OIDC_CLIENT_SECRET`, then a dev placeholder | Signs session cookies and bridge tokens. Use a long random value (`openssl rand -hex 32`) |
+| `COOKIE_SECURE` | `true` on HTTPS origins | Secure cookie flag. HTTPS with `false` fails startup |
+| `ADMIN_EMAILS` | none | Admin emails, comma separated, case insensitive |
+| `IMPERSONATION_ENABLED` | `false` | Enables admin impersonation and its audit trail |
+
+### MCP and previews
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OAUTH_ALLOWED_REDIRECT_ORIGINS` | none | Extra redirect origins for MCP client registration, comma separated |
+| `PREVIEW_ALLOW_PRIVATE` | `false` | Allow preview fetches to reach private, loopback, and metadata addresses |
+
+### Observability
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LOG_FORMAT` | `json` | `json` or `pretty` |
+| `LOG_LEVEL` | `info` | Log filter, also accepts `RUST_LOG` |
+| `METRICS_TOKEN` | none | Bearer token required for `/metrics`. Unset leaves it open |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Enables OTLP export |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf`, `http/json`, or `grpc` |
+| `OTEL_SERVICE_NAME` | `linq` | Service name resource attribute |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | Extra resource attributes, `k=v` |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Sampler type |
+| `OTEL_TRACES_SAMPLER_ARG` | none | Sampler argument |
+| `LINQ_VERSION` | build tag | Version shown in the UI, `/metrics`, and MCP |
+| `LINQ_GIT_SHA` | none | Build-time commit stamp for `/metrics` |
+
+## Footprint
+
+One Rust service handles the UI, REST API, and MCP in a single process. In
+production it idles around 1.8 MiB of memory and peaks under 0.001 CPU cores.
+A 100 m CPU and 64 MiB memory request is generous. The container is a small
+static binary with no shell, no package manager, and no sidecars.
+
+![Memory usage over 24 hours](docs/assets/footprint-memory.png)
+
+![CPU usage over 24 hours](docs/assets/footprint-cpu.png)
+
+## Operations
 
 linq is stateless. Sessions are signed cookies, tokens are verified against the
-IdP, and all state is in Postgres. No sticky sessions, no Redis, no local disk.
+IdP, and all state lives in Postgres. Replicas share no local state, so it
+scales horizontally behind a Service with no sticky sessions and no Redis.
+`/healthz` and `/readyz` are available for probes, with `/readyz` checking the
+database. Migrations are forward-only and idempotent; with many replicas,
+apply them once from a Job before starting pods. Rate limiting is intentionally
+left to your ingress, which keeps limits consistent across replicas. Request
+body limit is 1 MiB and requests time out after 30 seconds.
 
-- Scale replicas freely behind a Service; `/healthz` and `/readyz` are ready for
-  probes. Migrations are forward-only and idempotent, but if you run many
-  replicas, apply them once with a Job and stagger pod starts.
-- Same Secret in every pod for `SESSION_SECRET`, `OIDC_*` and `DATABASE_URL`.
-  Use `OIDC_ISSUER_INTERNAL` for in-cluster IdP URLs.
-- No in-process rate limiting by design, so limits are consistent at your
-  ingress (nginx, Envoy, Traefik). Body limit 1 MiB, request timeout 30 s.
-- Hardware needs are trivial: any 100 m CPU / 128 MiB request will do.
+More documentation:
 
-## Production
+- [Configuration reference](docs/CONFIGURATION.md)
+- [Production deployment](docs/PRODUCTION.md)
+- [Authentication and OAuth bridge](docs/AUTH.md)
+- [REST and MCP API](docs/API.md)
+- [Security policy](SECURITY.md)
+- [Contributing](AGENTS.md) and [design system](DESIGN.md)
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-```
-
-Put a TLS reverse proxy in front, set `PUBLIC_ORIGIN=https://…`,
-`COOKIE_SECURE=true` and a long random `SESSION_SECRET`. Step-by-step:
-[docs/PRODUCTION.md](docs/PRODUCTION.md). API reference:
-[docs/API.md](docs/API.md). Releases:
-`ghcr.io/aseemsavio/linq:latest` for `linux/amd64` and `linux/arm64`.
-
-## Development
-
-```bash
-npm --prefix web ci && npm --prefix web run build   # frontend is embedded at compile time
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-docker build -t linq:local .                        # scratch image, ~7.4 MiB
-BASE_URL=http://localhost:3001 python3 tests/smoke.py
-```
-
-Contributor guidance: [AGENTS.md](AGENTS.md). Design system:
-[DESIGN.md](DESIGN.md). License: MIT ([LICENSE](LICENSE)). Security:
-[SECURITY.md](SECURITY.md).
+Released images: `ghcr.io/aseemsavio/linq:latest` for `linux/amd64` and
+`linux/arm64`. License: MIT ([LICENSE](LICENSE)).
