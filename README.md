@@ -41,8 +41,8 @@ Links, Favorites and Reading list tabs, an Archive view, a saved reading-list
 flag independent of unread/read with MCP tools, unread/read and archive
 actions on cards and in the item sheet, collapsible nested folders (path create,
 drag to reorder/nest, icons and colors, pinning, drag items between folders),
-pagination, and keyboard
-navigation.
+pagination, and keyboard navigation. Settings has a minimal preferences page,
+including an optional Mark read on open toggle (on by default).
 
 ![Item detail, dark](docs/assets/detail-dark.png)
 
