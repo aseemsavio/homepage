@@ -14,10 +14,15 @@ GET    /api/items/{id}
 POST   /api/items          {title, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, links?: [{url,label?,icon?,tags?}], url?}
 POST   /api/items/quick    {url, title?, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, link_label?, link_icon?, link_tags?}
 PATCH  /api/items/{id}
+POST   /api/items/move       {item_ids: [...], folder_id?}   # bulk move; omitted folder_id = Home
 DELETE /api/items/{id}
 POST   /api/items/{id}/links          {url, label?, icon?, tags?}
 DELETE /api/items/{id}/links/{link_id}
-GET    /api/folders  POST /api/folders  DELETE /api/folders/{id}   # Home folder cannot be deleted
+GET    /api/folders
+POST   /api/folders          {name: "a/b/c"|name, parent_id?, color?, icon?}  # path creates nested folders
+PATCH  /api/folders/{id}     {name?, parent_id? (null = top level), is_pinned?, color?, icon?}
+POST   /api/folders/reorder  {parent_id?, ids: [...]}  # full sibling order
+DELETE /api/folders/{id}     # only empty, non-Home folders
 GET    /api/tags     POST /api/tags      # response includes created: true|false
 GET    /api/recent                       # UI only: 3 most used + 2 last used items (all their links)
 POST   /api/recent                       {item_id, link_id}
@@ -57,8 +62,21 @@ Unauthenticated calls return `401` with
 
 Tools: `list_items`, `search_items`, `get_item`, `create_item`,
 `quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`,
-`create_folder`, `list_tags`, `get_stats`. Recents are intentionally not
-exposed to MCP.
+`create_folder`, `update_folder`, `reorder_folders`, `move_items`,
+`list_tags`, `get_stats`. Recents are intentionally not exposed to MCP.
+
+### Nested folders
+
+Folders form a tree with `parent_id` (null = top level), per-parent `sort_order`
+and `is_pinned`. The Home folder is always a top-level folder and cannot be
+moved or deleted. Names are trimmed, case-sensitive, 1-100 characters, and may
+not contain `/`; uniqueness is per parent. Missing parents in a path such as
+`media/movies` are created top-down in one transaction; existing segments are
+reused. Nesting is limited to 8 levels. Moving a folder into itself or a
+descendant returns `400 {"error":"cycle"}`; depth overflow returns
+`depth_exceeded`; non-empty deletes return `409 folder_not_empty`; invalid
+names return `invalid_name`. Folder operations are owner-scoped and unknown or
+foreign folders return 404.
 
 Discovery: `/.well-known/oauth-protected-resource` (advertises the bridge as authorization server),
 `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`.

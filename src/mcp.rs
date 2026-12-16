@@ -54,8 +54,23 @@ pub fn tool_list() -> Value {
         ),
         (
             "create_folder",
-            "Create a folder",
-            json!({"type":"object","properties":{"name":{"type":"string"},"color":{"type":"string"},"icon":{"type":"string"}},"required":["name"],"additionalProperties":false}),
+            "Create a folder; name may be a path like a/b/c to create nested folders",
+            json!({"type":"object","properties":{"name":{"type":"string"},"color":{"type":"string"},"icon":{"type":"string"},"parent_id":{"type":"string"}},"required":["name"],"additionalProperties":false}),
+        ),
+        (
+            "update_folder",
+            "Rename, move, pin or restyle a folder",
+            json!({"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"color":{"type":"string"},"icon":{"type":"string"},"parent_id":{"type":["string","null"]},"is_pinned":{"type":"boolean"}},"required":["id"],"additionalProperties":false}),
+        ),
+        (
+            "reorder_folders",
+            "Set the sibling order for folders under a parent (or root)",
+            json!({"type":"object","properties":{"parent_id":{"type":["string","null"]},"ids":{"type":"array","items":{"type":"string"}}},"required":["ids"],"additionalProperties":false}),
+        ),
+        (
+            "move_items",
+            "Move one or more items to a folder (Home when folder_id is omitted)",
+            json!({"type":"object","properties":{"item_ids":{"type":"array","items":{"type":"string"}},"folder_id":{"type":"string"}},"required":["item_ids"],"additionalProperties":false}),
         ),
         (
             "list_tags",
@@ -430,31 +445,110 @@ async fn call_tool(
             }
         }
         "list_folders" => {
-            #[derive(sqlx::FromRow)]
-            struct Row {
-                id: Uuid,
-                name: String,
-                color: Option<String>,
-                icon: Option<String>,
-                is_default: bool,
-            }
-            let rows = sqlx::query_as::<_, Row>("SELECT id,name,color,icon,is_default FROM folders WHERE owner_id=$1 ORDER BY sort_order, name").bind(owner).fetch_all(pool).await.unwrap_or_default();
-            let v: Vec<Value> = rows.into_iter().map(|r| json!({"id": r.id, "name": r.name, "color": r.color, "icon": r.icon, "is_default": r.is_default})).collect();
-            json!({"content":[{"type":"text","text": serde_json::to_string_pretty(&v).unwrap()}], "structuredContent": {"folders": v}})
+            let rows = crate::folders::list_folders(pool, owner).await;
+            json!({"content":[{"type":"text","text": serde_json::to_string_pretty(&rows).unwrap()}], "structuredContent": {"folders": rows}})
         }
         "create_folder" => {
-            let name = args
-                .get("name")
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let parent_id = args
+                .get("parent_id")
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if name.is_empty() {
-                return err("name required");
+                .and_then(|v| v.parse::<Uuid>().ok());
+            let color = args.get("color").and_then(|v| v.as_str());
+            let icon = args.get("icon").and_then(|v| v.as_str());
+            match crate::folders::create_path(pool, owner, name, parent_id, color, icon).await {
+                Ok(folder) => {
+                    let rows = crate::folders::list_folders(pool, owner).await;
+                    json!({"content":[{"type":"text","text":"folder created"}], "structuredContent": {"folder": folder, "folders": rows}})
+                }
+                Err(e) => err(&format!("{}: {}", e.code, e.message)),
             }
-            let _ = ensure_folder(pool, owner, &name).await;
-            let rows: Vec<(Uuid, String, bool)> = sqlx::query_as("SELECT id, name, is_default FROM folders WHERE owner_id=$1 ORDER BY sort_order, name").bind(owner).fetch_all(pool).await.unwrap_or_default();
-            let v: Vec<Value> = rows.into_iter().map(|(id, name, is_default)| json!({"id": id, "name": name, "is_default": is_default})).collect();
-            json!({"content":[{"type":"text","text":"folder created"}], "structuredContent": {"folders": v}})
+        }
+        "update_folder" => {
+            let id = match args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|v| v.parse::<Uuid>().ok())
+            {
+                Some(id) => id,
+                None => return err("invalid id"),
+            };
+            let parent_id = match args.get("parent_id") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(v) => match v.as_str().and_then(|s| s.parse::<Uuid>().ok()) {
+                    Some(id) => Some(Some(id)),
+                    None => return err("invalid parent_id"),
+                },
+            };
+            let input = UpdateFolderInput {
+                name: args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                color: args
+                    .get("color")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                icon: args
+                    .get("icon")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                parent_id,
+                is_pinned: args.get("is_pinned").and_then(|v| v.as_bool()),
+            };
+            match crate::folders::update_folder(pool, owner, id, &input).await {
+                Ok(folder) => {
+                    let rows = crate::folders::list_folders(pool, owner).await;
+                    json!({"content":[{"type":"text","text":"folder updated"}], "structuredContent": {"folder": folder, "folders": rows}})
+                }
+                Err(e) => err(&format!("{}: {}", e.code, e.message)),
+            }
+        }
+        "reorder_folders" => {
+            let parent_id = match args.get("parent_id") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_str().and_then(|s| s.parse::<Uuid>().ok()) {
+                    Some(id) => Some(id),
+                    None => return err("invalid parent_id"),
+                },
+            };
+            let ids: Vec<Uuid> = args
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().and_then(|s| s.parse::<Uuid>().ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match crate::folders::reorder_folders(pool, owner, parent_id, &ids).await {
+                Ok(rows) => {
+                    json!({"content":[{"type":"text","text":"folders reordered"}], "structuredContent": {"folders": rows}})
+                }
+                Err(e) => err(&format!("{}: {}", e.code, e.message)),
+            }
+        }
+        "move_items" => {
+            let item_ids: Vec<Uuid> = args
+                .get("item_ids")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().and_then(|s| s.parse::<Uuid>().ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let folder_id = args
+                .get("folder_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<Uuid>().ok());
+            match crate::folders::move_items(pool, owner, &item_ids, folder_id).await {
+                Ok(moved) => {
+                    json!({"content":[{"type":"text","text": format!("moved {moved} items")}], "structuredContent": {"moved": moved}})
+                }
+                Err(e) => err(&format!("{}: {}", e.code, e.message)),
+            }
         }
         "list_tags" => {
             let rows: Vec<String> =

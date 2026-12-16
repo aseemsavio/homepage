@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod config;
 mod db;
+mod folders;
 mod mcp;
 mod metrics;
 mod models;
@@ -2214,6 +2215,7 @@ async fn main() {
         .route("/api/users", get(api::h_users))
         .route("/api/items", get(api::h_list_items).post(api::h_create_item))
         .route("/api/items/quick", post(api::h_quick_create))
+        .route("/api/items/move", post(api::h_bulk_move_items))
         .route("/api/items/{id}", get(api::h_get_item).patch(api::h_update_item).delete(api::h_delete_item))
         .route("/api/items/{id}/links", post(api::h_add_link))
         .route("/api/items/{id}/links/{link_id}", axum::routing::delete(api::h_delete_link))
@@ -2222,7 +2224,12 @@ async fn main() {
             get(api::h_link_preview_image).post(api::h_link_preview_fetch),
         )
         .route("/api/folders", get(api::h_list_folders).post(api::h_create_folder))
-        .route("/api/folders/{id}", axum::routing::delete(api::h_delete_folder))
+        .route("/api/folders/reorder", post(api::h_reorder_folders))
+        .route(
+            "/api/folders/{id}",
+            axum::routing::patch(api::h_update_folder)
+                .delete(api::h_delete_folder),
+        )
         .route("/api/tags", get(api::h_list_tags).post(api::h_create_tag))
         .route("/api/recent", get(api::h_recent).post(api::h_record_recent))
         .route("/api/search", get(api::h_search))
@@ -2230,7 +2237,7 @@ async fn main() {
         .route("/api/autocomplete", get(api::h_autocomplete))
         .route("/api/stats", get(api::h_stats))
         .route("/api/version", get(api::h_version))
-        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::version(),"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","list_tags","get_stats"]}))) }))
+        .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::version(),"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","update_folder","reorder_folders","move_items","list_tags","get_stats"]}))) }))
         .route("/", get(h_static))
         .route("/{*path}", get(h_static))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))

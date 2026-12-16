@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type Item, type ItemLink, type RecentGroups, type User } from './api'
+import { api, type Folder, type Item, type ItemLink, type RecentGroups, type User } from './api'
 import { Icon } from './icons'
 import { AddWizard, EditSheet } from './components'
 import { SearchStage } from './Search'
@@ -41,6 +41,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [items, setItems] = useState<Item[]>([])
+  const [folders, setFolders] = useState<Folder[]>([])
   const [itemsLoaded, setItemsLoaded] = useState(false)
   const [recent, setRecent] = useState<RecentGroups>({ frequent: [], recent: [], count: 0 })
   const [err, setErr] = useState('')
@@ -75,6 +76,15 @@ export default function App() {
     }
   }, [])
 
+  const loadFolders = useCallback(async () => {
+    try {
+      const r = await api.folders()
+      setFolders(r.folders)
+    } catch (e: any) {
+      if (e.status !== 401) setErr(e.message)
+    }
+  }, [])
+
   const loadRecent = useCallback(async () => {
     try {
       const rec = await api.recent()
@@ -102,9 +112,9 @@ export default function App() {
       } finally { setAuthLoading(false) }
       // Search and recents load independently, so the library payload never
       // blocks the first paint of the search stage.
-      if (signedIn) loadItems()
+      if (signedIn) { loadItems(); loadFolders() }
     })()
-  }, [loadRecent, loadItems])
+  }, [loadRecent, loadItems, loadFolders])
 
   useEffect(() => {
     document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'linq'
@@ -188,6 +198,11 @@ export default function App() {
       const r = await api.update(it.id, { is_favorite: !it.is_favorite })
       setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
     } catch { load() }
+  }
+
+  const moveItems = async (ids: string[], folderId: string | null) => {
+    await api.moveItems(ids, folderId)
+    await Promise.all([loadItems(), loadFolders()])
   }
 
   const doDelete = (it: Item) => {
@@ -309,6 +324,10 @@ export default function App() {
       ) : onLibrary ? (
         <Library
           items={items}
+          folders={folders}
+          onFoldersChange={setFolders}
+          onMoveItems={moveItems}
+          onToast={flash}
           loading={!itemsLoaded}
           version={version}
           onOpen={openItem}
@@ -347,6 +366,7 @@ export default function App() {
           onClose={() => setAddOpen(false)}
           onCreated={(it) => {
             setItems(p => [it, ...p])
+            loadFolders()
             setAddOpen(false)
             flash('Added')
           }}
@@ -360,6 +380,7 @@ export default function App() {
           onClose={() => setEditItem(null)}
           onSaved={(it) => {
             setItems(p => p.map(x => x.id === it.id ? it : x))
+            loadFolders()
             setEditItem(null)
             flash('Saved')
           }}

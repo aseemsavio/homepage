@@ -37,6 +37,8 @@ pub struct Folder {
     pub icon: Option<String>,
     pub sort_order: i32,
     pub is_default: bool,
+    pub parent_id: Option<Uuid>,
+    pub is_pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +140,37 @@ pub struct UpsertFolderInput {
     pub name: String,
     pub color: Option<String>,
     pub icon: Option<String>,
+    pub parent_id: Option<Uuid>,
+}
+
+fn deserialize_double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateFolderInput {
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub parent_id: Option<Option<Uuid>>,
+    pub is_pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReorderFoldersInput {
+    pub parent_id: Option<Uuid>,
+    pub ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MoveItemsInput {
+    pub item_ids: Vec<Uuid>,
+    pub folder_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -211,6 +211,97 @@ test('delete removes an item', async ({ page }) => {
   }, { timeout: 10000 }).toBe(404);
 });
 
+test('nested folders: path create, rename, pin, bulk move and delete guard', async ({ page, request }) => {
+  const fs = Date.now();
+  const root = `Nested UI ${fs}`;
+  const child = `Child ${fs}`;
+  await page.goto(BASE + '/library');
+  await page.getByRole('button', { name: 'New folder' }).click();
+  await page.getByLabel('New folder').fill(`${root}/${child}`);
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page.locator('.folder-head').filter({ hasText: child }).first()).toBeVisible();
+  const all = await (await request.get(BASE + '/api/folders')).json();
+  const rootFolder = all.folders.find((f: any) => f.name === root && f.parent_id === null);
+  const childFolder = all.folders.find((f: any) => f.name === child && f.parent_id === rootFolder?.id);
+  expect(childFolder).toBeTruthy();
+  const created = await (await request.post(BASE + '/api/items/quick', {
+    data: { url: 'https://nested.example.com', title: `Nested Item ${fs}`, folder_name: `${root}/${child}` },
+  })).json();
+  const itemId = created.item.id;
+  expect(created.item.folder_id).toBe(childFolder.id);
+  await page.reload();
+  await page.getByLabel('Filter library').fill(`Nested Item ${fs}`);
+  await expect(page.getByText(`Nested Item ${fs}`)).toBeVisible();
+  // Rename and pin the child folder through the folder menu.
+  await page.getByLabel(`Folder actions for ${child}`).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByLabel('Folder name').fill(`${child} Renamed`);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Folder saved')).toBeVisible();
+  const renamed = (await (await request.get(BASE + '/api/folders')).json()).folders
+    .find((f: any) => f.id === childFolder.id);
+  expect(renamed.name).toBe(`${child} Renamed`);
+  await page.getByLabel(`Pin ${child} Renamed`).click();
+  await expect(page.getByText('Pinned')).toBeVisible();
+  // Bulk move through selection mode back to Home.
+  const home = all.folders.find((f: any) => f.is_default);
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.locator('.card').filter({ hasText: `Nested Item ${fs}` }).first().locator('.card-hit').click();
+  await page.getByLabel('Move selected to').selectOption(home.id);
+  await page.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(page.getByText('Moved')).toBeVisible();
+  await expect.poll(async () => {
+    const r = await (await request.get(`${BASE}/api/items/${itemId}`)).json();
+    return r.item?.folder_id;
+  }).toBe(home.id);
+  // Non-empty delete is refused with a message.
+  await request.post(BASE + '/api/items/move', { data: { item_ids: [itemId], folder_id: childFolder.id } });
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.reload();
+  await page.getByLabel('Filter library').fill(`Nested Item ${fs}`);
+  await page.getByLabel(`Folder actions for ${child} Renamed`).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.locator('.confirm').getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByText('Move or delete the items and subfolders first')).toBeVisible();
+});
+
+test('nested folders: drag item and drag folder in the library tree', async ({ page, request }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop', 'HTML5 drag and drop is a desktop interaction');
+  const s = Date.now();
+  const rootName = `DragRoot${s}`;
+  const srcName = `DragSrc${s}`;
+  const dstName = `DragDst${s}`;
+  const root = await (await request.post(BASE + '/api/folders', { data: { name: `${rootName}/${srcName}` } })).json();
+  const dst = await (await request.post(BASE + '/api/folders', { data: { name: `${rootName}/${dstName}` } })).json();
+  const item = await (await request.post(BASE + '/api/items/quick', {
+    data: { url: 'https://drag.example.com/a', title: `Drag Item ${s} A`, folder_name: `${rootName}/${srcName}` },
+  })).json();
+  await request.post(BASE + '/api/items/quick', {
+    data: { url: 'https://drag.example.com/b', title: `Drag Item ${s} B`, folder_name: `${rootName}/${dstName}` },
+  });
+  await page.goto(BASE + '/library');
+  await page.locator('.folder-head').filter({ hasText: rootName }).first().click();
+  await page.getByLabel('Filter library').fill(`Drag Item ${s}`);
+  const card = page.locator('.card').filter({ hasText: `Drag Item ${s} A` }).first();
+  const dstLine = page.getByLabel(`Folder actions for ${dstName}`).first().locator('xpath=ancestor::div[contains(@class,"folder-line")]');
+  await card.dragTo(dstLine);
+  await expect.poll(async () => {
+    const r = await (await request.get(`${BASE}/api/items/${item.item.id}`)).json();
+    return r.item?.folder_id;
+  }).toBe(dst.folder.id);
+  // Clear the filter so the now-empty source folder is still in the tree, then nest it.
+  await page.getByLabel('Filter library').fill('');
+  await expect(page.getByLabel(`Folder actions for ${srcName}`).first()).toBeVisible();
+  const srcLine = page.getByLabel(`Folder actions for ${srcName}`).first().locator('xpath=ancestor::div[contains(@class,"folder-line")]');
+  const dstLine2 = page.getByLabel(`Folder actions for ${dstName}`).first().locator('xpath=ancestor::div[contains(@class,"folder-line")]');
+  await srcLine.scrollIntoViewIfNeeded();
+  await srcLine.dragTo(dstLine2);
+  await expect.poll(async () => {
+    const all = await (await request.get(BASE + '/api/folders')).json();
+    return all.folders.find((f: any) => f.id === root.folder.id)?.parent_id;
+  }).toBe(dst.folder.id);
+});
+
 test.describe('real Zitadel login (opt-in)', () => {
   test.skip(!process.env.E2E_REAL_LOGIN, 'set E2E_REAL_LOGIN=1 and BASE_URL to the auth stack');
   test('login via Zitadel as admin', async ({ page }) => {

@@ -354,7 +354,7 @@ pub async fn upsert_user(
     if let Some(id) = row {
         let _ = sqlx::query(r#"
             INSERT INTO folders (id, owner_id, name, is_default, sort_order) VALUES (gen_random_uuid(), $1, 'Home', true, 0)
-            ON CONFLICT (owner_id, name) DO NOTHING
+            ON CONFLICT DO NOTHING
         "#).bind(id).execute(pool).await;
         return id;
     }
@@ -366,6 +366,23 @@ pub async fn upsert_user(
 }
 
 pub async fn default_folder_id(pool: &PgPool, user_id: Uuid) -> Option<Uuid> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM folders WHERE owner_id=$1 AND is_default=true ORDER BY sort_order LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    {
+        return Some(id);
+    }
+    let _ = sqlx::query(
+        "INSERT INTO folders (id, owner_id, name, is_default, sort_order) VALUES (gen_random_uuid(),$1,'Home',true,0) ON CONFLICT DO NOTHING",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await;
     sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM folders WHERE owner_id=$1 AND is_default=true ORDER BY sort_order LIMIT 1",
     )

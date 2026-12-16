@@ -37,7 +37,8 @@ item sheet: description, folder, tags, every link and its tags, and a primary
 Open button. Hovering a card shows a server-fetched OpenGraph thumbnail of the
 primary link. Private and loopback ranges are blocked by default, so the
 browser never talks to third-party sites. The library also has All, Apps,
-Links, and Favorites tabs, collapsible folders, pagination, and keyboard
+Links, and Favorites tabs, collapsible nested folders (path create, drag to
+reorder/nest, icons and colors, pinning, bulk item move), pagination, and keyboard
 navigation.
 
 ![Item detail, dark](docs/assets/detail-dark.png)
@@ -50,6 +51,7 @@ bookmarks instead of inventing URLs.
 
 Tools: `list_items`, `search_items`, `get_item`, `create_item`, `quick_create`,
 `update_item`, `delete_item`, `add_link`, `list_folders`, `create_folder`,
+`update_folder`, `reorder_folders`, `move_items`,
 `list_tags`, `get_stats`.
 
 MCP clients authenticate through a built-in OAuth 2.1 flow with PKCE and

@@ -346,22 +346,7 @@ pub async fn ensure_tag(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uui
 }
 
 pub async fn ensure_folder(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uuid> {
-    let name = name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    sqlx::query_scalar::<_, Uuid>(
-        r#"
-        INSERT INTO folders (id, owner_id, name) VALUES (gen_random_uuid(), $1, $2)
-        ON CONFLICT (owner_id, name) DO UPDATE SET name=excluded.name RETURNING id
-    "#,
-    )
-    .bind(owner_id)
-    .bind(name)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
+    crate::folders::ensure_folder(pool, owner_id, name).await
 }
 
 pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item> {
@@ -817,9 +802,28 @@ pub async fn h_update_item(
     let type_ = input.type_.unwrap_or(ex.type_);
     let is_fav = input.is_favorite.unwrap_or(ex.is_favorite);
     let folder_id: Option<Uuid> = if let Some(fid) = input.folder_id {
+        let ok: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM folders WHERE id=$1 AND owner_id=$2")
+                .bind(fid)
+                .bind(owner)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+        if ok.is_none() {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error":"not_found"})),
+            )
+                .into_response();
+        }
         Some(fid)
     } else if let Some(fname) = input.folder_name {
-        ensure_folder(&state.pool, owner, &fname).await
+        if ex.folder_id.is_some() && fname.trim() == ex.folder_name.as_deref().unwrap_or("") {
+            ex.folder_id
+        } else {
+            ensure_folder(&state.pool, owner, &fname).await
+        }
     } else {
         ex.folder_id
     };
@@ -1069,18 +1073,7 @@ pub async fn h_list_folders(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
 ) -> impl IntoResponse {
-    #[derive(sqlx::FromRow, serde::Serialize)]
-    struct Row {
-        id: Uuid,
-        name: String,
-        color: Option<String>,
-        icon: Option<String>,
-        sort_order: i32,
-        is_default: bool,
-    }
-    // ensure default folder exists
-    let _ = sqlx::query("INSERT INTO folders (id, owner_id, name, is_default, sort_order) VALUES (gen_random_uuid(),$1,'Home',true,0) ON CONFLICT (owner_id, name) DO NOTHING").bind(auth.effective_user_id).execute(&state.pool).await;
-    let rows = sqlx::query_as::<_, Row>("SELECT id,name,color,icon,sort_order,is_default FROM folders WHERE owner_id=$1 ORDER BY sort_order, name").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+    let rows = crate::folders::list_folders(&state.pool, auth.effective_user_id).await;
     Json(serde_json::json!({"folders": rows}))
 }
 
@@ -1089,19 +1082,59 @@ pub async fn h_create_folder(
     Extension(auth): Extension<AuthUser>,
     Json(input): Json<UpsertFolderInput>,
 ) -> impl IntoResponse {
-    let name = input.name.trim().to_string();
-    if name.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"name required"})),
-        )
-            .into_response();
+    let owner = auth.effective_user_id;
+    match crate::folders::create_path(
+        &state.pool,
+        owner,
+        &input.name,
+        input.parent_id,
+        input.color.as_deref(),
+        input.icon.as_deref(),
+    )
+    .await
+    {
+        Ok(folder) => {
+            let rows = crate::folders::list_folders(&state.pool, owner).await;
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"folder": folder, "folders": rows})),
+            )
+                .into_response()
+        }
+        Err(e) => e.into_response(),
     }
-    let id = Uuid::new_v4();
-    let _ = sqlx::query("INSERT INTO folders (id, owner_id, name, color, icon) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner_id, name) DO UPDATE SET color=excluded.color, icon=excluded.icon").bind(id).bind(auth.effective_user_id).bind(&name).bind(input.color.as_deref()).bind(input.icon.as_deref()).execute(&state.pool).await;
-    h_list_folders(State(state), Extension(auth))
-        .await
-        .into_response()
+}
+
+pub async fn h_update_folder(
+    Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<UpdateFolderInput>,
+) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    match crate::folders::update_folder(&state.pool, owner, id, &input).await {
+        Ok(folder) => {
+            let rows = crate::folders::list_folders(&state.pool, owner).await;
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"folder": folder, "folders": rows})),
+            )
+                .into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn h_reorder_folders(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<ReorderFoldersInput>,
+) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    match crate::folders::reorder_folders(&state.pool, owner, input.parent_id, &input.ids).await {
+        Ok(rows) => (StatusCode::OK, Json(serde_json::json!({"folders": rows}))).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 pub async fn h_delete_folder(
@@ -1109,37 +1142,27 @@ pub async fn h_delete_folder(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
 ) -> impl IntoResponse {
-    // do not delete default
-    let is_def: Option<bool> =
-        sqlx::query_scalar("SELECT is_default FROM folders WHERE id=$1 AND owner_id=$2")
-            .bind(id)
-            .bind(auth.effective_user_id)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-    if is_def == Some(true) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"cannot delete default folder"})),
+    let owner = auth.effective_user_id;
+    match crate::folders::delete_folder(&state.pool, owner, id).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn h_bulk_move_items(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<MoveItemsInput>,
+) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    match crate::folders::move_items(&state.pool, owner, &input.item_ids, input.folder_id).await {
+        Ok(moved) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "moved": moved})),
         )
-            .into_response();
+            .into_response(),
+        Err(e) => e.into_response(),
     }
-    // move items to default
-    if let Some(def) = crate::auth::default_folder_id(&state.pool, auth.effective_user_id).await {
-        let _ = sqlx::query("UPDATE items SET folder_id=$1 WHERE folder_id=$2 AND owner_id=$3")
-            .bind(def)
-            .bind(id)
-            .bind(auth.effective_user_id)
-            .execute(&state.pool)
-            .await;
-    }
-    let _ = sqlx::query("DELETE FROM folders WHERE id=$1 AND owner_id=$2")
-        .bind(id)
-        .bind(auth.effective_user_id)
-        .execute(&state.pool)
-        .await;
-    (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
 }
 
 pub async fn h_list_tags(

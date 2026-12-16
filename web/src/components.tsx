@@ -46,7 +46,7 @@ export function ConfirmDialog({ title, body, confirmLabel = 'Delete', onConfirm,
   )
 }
 
-export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, onPreview, onPreviewEnd, index = 0 }: {
+export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, onPreview, onPreviewEnd, index = 0, selectable = false, selected = false, onSelect, onDragStartItem }: {
   item: Item
   onOpen: (it: Item) => void
   onDetail: (it: Item) => void
@@ -57,6 +57,10 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
   onPreview?: (it: Item, rect: DOMRect) => void
   onPreviewEnd?: () => void
   index?: number
+  selectable?: boolean
+  selected?: boolean
+  onSelect?: (it: Item) => void
+  onDragStartItem?: (it: Item) => void
 }) {
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
   const [removing, setRemoving] = useState(false)
@@ -109,17 +113,37 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
 
   return (
     <article
-      className={`card ${item.is_favorite ? 'fav' : ''} ${removing ? 'removing' : ''}`}
+      className={`card ${item.is_favorite ? 'fav' : ''} ${removing ? 'removing' : ''} ${selectable ? 'selectable' : ''} ${selected ? 'selected' : ''}`}
       style={{ animationDelay: `${Math.min(index, 14) * 26}ms` }}
       onMouseEnter={startPreview}
       onMouseLeave={stopPreview}
+      draggable={!!onDragStartItem}
+      onDragStart={e => {
+        if (!onDragStartItem) return
+        e.dataTransfer.setData('text/linq-item', item.id)
+        e.dataTransfer.setData('text/plain', item.id)
+        e.dataTransfer.effectAllowed = 'move'
+        onDragStartItem(item)
+      }}
     >
+      {selectable && (
+        <button
+          type="button"
+          className={`card-select ${selected ? 'on' : ''}`}
+          aria-label={selected ? `Deselect ${item.title}` : `Select ${item.title}`}
+          aria-pressed={selected}
+          onClick={e => { e.stopPropagation(); onSelect?.(item) }}
+        >
+          <span>{selected && <Icon name="check" size={12} />}</span>
+        </button>
+      )}
       <button
         className="card-hit"
-        onClick={() => onOpen(item)}
+        onClick={() => (selectable ? onSelect?.(item) : onOpen(item))}
         onKeyDown={e => {
           // Click and Enter open the item; Space keeps the Quick Look detail.
-          if (e.key === 'Enter') { e.preventDefault(); onOpen(item) }
+          if (selectable && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSelect?.(item) }
+          else if (e.key === 'Enter') { e.preventDefault(); onOpen(item) }
           else if (e.key === ' ') { e.preventDefault(); onDetail(item) }
         }}
       >
@@ -396,7 +420,7 @@ export function SuggestInput({ value, onChange, kind, placeholder, multi, onCrea
   )
 }
 
-function IconRow({ value, onChange }: { value: string; onChange: (s: string) => void }) {
+export function IconRow({ value, onChange }: { value: string; onChange: (s: string) => void }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
