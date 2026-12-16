@@ -230,6 +230,15 @@ export default function App() {
     } catch { load() }
   }
 
+  const toggleReadingList = async (it: Item) => {
+    const next = !it.is_reading_list
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_reading_list: next } : x))
+    try {
+      const r = await api.update(it.id, { is_reading_list: next })
+      setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
+    } catch { load() }
+  }
+
   const toggleReadOnOpen = async () => {
     const cur = !!user?.settings?.mark_read_on_open
     setUser(u => u ? { ...u, settings: { mark_read_on_open: !cur } } : u)
@@ -380,6 +389,7 @@ export default function App() {
           onToggleFav={toggleFav}
           onToggleRead={toggleRead}
           onToggleArchive={toggleArchive}
+          onToggleReadingList={toggleReadingList}
           onCopy={copyItem}
           onRecordLink={recordLink}
           onAdd={() => { setAddUrl(''); setAddOpen(true) }}
@@ -395,6 +405,7 @@ export default function App() {
           onToggleFav={toggleFav}
           onToggleRead={toggleRead}
           onToggleArchive={toggleArchive}
+          onToggleReadingList={toggleReadingList}
           onCopy={copyItem}
           onActiveChange={setSearchOpen}
           navSignal={navSignal}

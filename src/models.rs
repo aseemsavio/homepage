@@ -76,6 +76,7 @@ pub struct Item {
     pub is_favorite: bool,
     pub is_unread: bool,
     pub is_archived: bool,
+    pub is_reading_list: bool,
     pub tags: Vec<String>,
     pub links: Vec<ItemLink>,
     #[serde(serialize_with = "serialize_rfc3339")]
@@ -105,6 +106,7 @@ pub struct CreateItemInput {
     pub tags: Option<Vec<String>>,
     pub is_unread: Option<bool>,
     pub is_archived: Option<bool>,
+    pub is_reading_list: Option<bool>,
     pub links: Option<Vec<CreateLinkInput>>,
     pub url: Option<String>,
 }
@@ -123,6 +125,7 @@ pub struct QuickCreateInput {
     pub tags: Option<Vec<String>>,
     pub is_unread: Option<bool>,
     pub is_archived: Option<bool>,
+    pub is_reading_list: Option<bool>,
     pub link_label: Option<String>,
     pub link_icon: Option<String>,
     pub link_tags: Option<Vec<String>>,
@@ -142,6 +145,7 @@ pub struct UpdateItemInput {
     pub is_favorite: Option<bool>,
     pub is_unread: Option<bool>,
     pub is_archived: Option<bool>,
+    pub is_reading_list: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -179,6 +183,12 @@ pub struct ReorderFoldersInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateMeInput {
     pub mark_read_on_open: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReadingListInput {
+    pub item_ids: Vec<Uuid>,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

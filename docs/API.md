@@ -9,13 +9,14 @@ Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
 GET    /api/me                                   # current/effective user, impersonation state, settings.mark_read_on_open
 PATCH  /api/me                                   {mark_read_on_open: bool}
 GET    /api/users?q=                             # admin only (403 otherwise); basic user info + counts
-GET    /api/items?folder=&type=app|link&tag=&favorite=&unread=&archived=
+GET    /api/items?folder=&type=app|link&tag=&favorite=&unread=&archived=&reading_list=
 GET    /api/version                               # running build: {version, repo, git_sha?}
 GET    /api/items/{id}
 POST   /api/items          {title, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, links?: [{url,label?,icon?,tags?}], url?}
 POST   /api/items/quick    {url, title?, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, link_label?, link_icon?, link_tags?}
 PATCH  /api/items/{id}
 POST   /api/items/move       {item_ids: [...], folder_id?}   # bulk move; omitted folder_id = Home
+POST   /api/items/reading-list {item_ids: [...], enabled}    # add/remove saved reading-list items
 DELETE /api/items/{id}
 POST   /api/items/{id}/links          {url, label?, icon?, tags?}
 DELETE /api/items/{id}/links/{link_id}
@@ -27,7 +28,7 @@ DELETE /api/folders/{id}     # only empty, non-Home folders
 GET    /api/tags     POST /api/tags      # response includes created: true|false
 GET    /api/recent                       # UI only: 3 most used + 2 last used items (all their links)
 POST   /api/recent                       {item_id, link_id}
-GET    /api/search?q=&page=1&page_size=10&unread=&archived= # typo-tolerant, all fields, paginated (page_size max 50)
+GET    /api/search?q=&page=1&page_size=10&unread=&archived=&reading_list= # typo-tolerant, all fields, paginated (page_size max 50)
 GET    /api/link-title?url=                      # best-effort page title for the add-link UI (guarded, SSRF-safe)
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
 POST   /api/items/{id}/links/{link_id}/preview   # fetch + cache the OpenGraph thumbnail (hover on a card, desktop)
@@ -63,23 +64,28 @@ Unauthenticated calls return `401` with
 
 Tools: `list_items`, `search_items`, `get_item`, `create_item`,
 `quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`,
-`create_folder`, `update_folder`, `reorder_folders`, `move_items`,
-`list_tags`, `get_stats`. Recents are intentionally not exposed to MCP.
+`create_folder`, `update_folder`, `reorder_folders`, `move_items`, `list_reading_list`,
+`add_to_reading_list`, `remove_from_reading_list`, `list_tags`, `get_stats`. Recents are intentionally not exposed to MCP.
 
 ### Read-later state
 
-Items carry `is_unread` and `is_archived` (both additive). Existing items are
+Items carry `is_unread`, `is_archived` and `is_reading_list` (all additive). Existing items are
 read and not archived after migration; new items default to unread and not
 archived (`is_unread=true`, `is_archived=false`) and create calls may override
-either flag. `PATCH /api/items/{id}` toggles them. List and search filters use
-the same contract: `archived` absent or `false` excludes archived items,
-`archived=true` returns only archived; `unread` absent returns both,
-`unread=true` returns unread only, `unread=false` returns read only. Recents are
+either flag. `is_reading_list` is a separate saved-list flag independent of
+unread/read and archived state; new items default false and can be added/removed
+by PATCH or the bulk reading-list endpoint. `PATCH /api/items/{id}` toggles all
+three flags. List and search filters use the same contract: `archived` absent or
+`false` excludes archived items, `archived=true` returns only archived; `unread`
+absent returns both, `unread=true` returns unread only, `unread=false` returns
+read only; `reading_list=true|false` filters on the saved flag. Recents are
 unchanged. `GET/PATCH /api/me` expose `settings.mark_read_on_open` (default true);
 when enabled the UI marks an unread item read when its primary link is opened
 from a card or the item sheet. MCP mirrors
 the fields, filters and update flags on `list_items`, `search_items`,
-`create_item`, `quick_create` and `update_item`.
+`create_item`, `quick_create` and `update_item`. Dedicated tools
+`list_reading_list`, `add_to_reading_list` and `remove_from_reading_list`
+manage the saved reading list.
 
 ### Nested folders
 

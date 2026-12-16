@@ -10,12 +10,12 @@ pub fn tool_list() -> Value {
         (
             "list_items",
             "List linq items with optional filters",
-            json!({"type":"object","properties":{"type":{"type":"string","enum":["app","link","note","bookmark","service"]},"folder":{"type":"string"},"tag":{"type":"string"},"favorite":{"type":"boolean"},"unread":{"type":"boolean"},"archived":{"type":"boolean"}},"additionalProperties":false}),
+            json!({"type":"object","properties":{"type":{"type":"string","enum":["app","link","note","bookmark","service"]},"folder":{"type":"string"},"tag":{"type":"string"},"favorite":{"type":"boolean"},"unread":{"type":"boolean"},"archived":{"type":"boolean"},"reading_list":{"type":"boolean"}},"additionalProperties":false}),
         ),
         (
             "search_items",
             "Typo-tolerant search over titles, links, descriptions, tags",
-            json!({"type":"object","properties":{"q":{"type":"string"},"unread":{"type":"boolean"},"archived":{"type":"boolean"}},"required":["q"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"q":{"type":"string"},"unread":{"type":"boolean"},"archived":{"type":"boolean"},"reading_list":{"type":"boolean"}},"required":["q"],"additionalProperties":false}),
         ),
         (
             "get_item",
@@ -25,7 +25,7 @@ pub fn tool_list() -> Value {
         (
             "create_item",
             "Create an item with title and links",
-            json!({"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"icon":{"type":"string"},"type":{"type":"string"},"color":{"type":"string"},"folder":{"type":"string"},"is_unread":{"type":"boolean"},"is_archived":{"type":"boolean"},"tags":{"type":"array","items":{"type":"string"}},"links":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string"},"label":{"type":"string"},"icon":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}},"required":["url"]}}},"required":["title"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"icon":{"type":"string"},"type":{"type":"string"},"color":{"type":"string"},"folder":{"type":"string"},"is_unread":{"type":"boolean"},"is_archived":{"type":"boolean"},"is_reading_list":{"type":"boolean"},"tags":{"type":"array","items":{"type":"string"}},"links":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string"},"label":{"type":"string"},"icon":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}},"required":["url"]}}},"required":["title"],"additionalProperties":false}),
         ),
         (
             "quick_create",
@@ -35,7 +35,7 @@ pub fn tool_list() -> Value {
         (
             "update_item",
             "Update an item",
-            json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"icon":{"type":"string"},"type":{"type":"string"},"color":{"type":"string"},"folder":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"is_favorite":{"type":"boolean"},"is_unread":{"type":"boolean"},"is_archived":{"type":"boolean"}},"required":["id"],"additionalProperties":false}),
+            json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"icon":{"type":"string"},"type":{"type":"string"},"color":{"type":"string"},"folder":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"is_favorite":{"type":"boolean"},"is_unread":{"type":"boolean"},"is_archived":{"type":"boolean"},"is_reading_list":{"type":"boolean"}},"required":["id"],"additionalProperties":false}),
         ),
         (
             "delete_item",
@@ -71,6 +71,21 @@ pub fn tool_list() -> Value {
             "move_items",
             "Move one or more items to a folder (Home when folder_id is omitted)",
             json!({"type":"object","properties":{"item_ids":{"type":"array","items":{"type":"string"}},"folder_id":{"type":"string"}},"required":["item_ids"],"additionalProperties":false}),
+        ),
+        (
+            "list_reading_list",
+            "List items saved in the reading list",
+            json!({"type":"object","properties":{"archived":{"type":"boolean"}},"additionalProperties":false}),
+        ),
+        (
+            "add_to_reading_list",
+            "Add items to the saved reading list",
+            json!({"type":"object","properties":{"item_ids":{"type":"array","items":{"type":"string"}}},"required":["item_ids"],"additionalProperties":false}),
+        ),
+        (
+            "remove_from_reading_list",
+            "Remove items from the saved reading list",
+            json!({"type":"object","properties":{"item_ids":{"type":"array","items":{"type":"string"}}},"required":["item_ids"],"additionalProperties":false}),
         ),
         (
             "list_tags",
@@ -188,6 +203,7 @@ async fn call_tool(
                 .and_then(|s| s.parse::<Uuid>().ok());
             let unread = args.get("unread").and_then(|v| v.as_bool());
             let archived = args.get("archived").and_then(|v| v.as_bool());
+            let reading_list = args.get("reading_list").and_then(|v| v.as_bool());
             let items = list_items(
                 pool,
                 owner,
@@ -195,7 +211,7 @@ async fn call_tool(
                 type_,
                 tag,
                 fav,
-                ReadFilter::new(unread, archived),
+                ReadFilter::new(unread, archived, reading_list),
             )
             .await;
             json!({"content":[{"type":"text","text": serde_json::to_string_pretty(&items).unwrap()}], "structuredContent": {"items": items}})
@@ -208,12 +224,13 @@ async fn call_tool(
                 .to_string();
             let unread = args.get("unread").and_then(|v| v.as_bool());
             let archived = args.get("archived").and_then(|v| v.as_bool());
+            let reading_list = args.get("reading_list").and_then(|v| v.as_bool());
             let results: Vec<Value> = search_candidates(
                 pool,
                 owner,
                 &qv,
                 SEARCH_LIMIT as i64,
-                ReadFilter::new(unread, archived),
+                ReadFilter::new(unread, archived, reading_list),
             )
             .await
             .0
@@ -409,7 +426,11 @@ async fn call_tool(
                 .get("is_archived")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(ex.is_archived);
-            let _ = sqlx::query("UPDATE items SET title=$1, description=$2, icon=$3, color=$4, type=$5, is_favorite=$6, folder_id=$7, is_unread=$8, is_archived=$9, updated_at=now() WHERE id=$10 AND owner_id=$11").bind(&title).bind(desc.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_fav).bind(folder_id).bind(is_unread).bind(is_archived).bind(id).bind(owner).execute(pool).await;
+            let is_reading_list = args
+                .get("is_reading_list")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(ex.is_reading_list);
+            let _ = sqlx::query("UPDATE items SET title=$1, description=$2, icon=$3, color=$4, type=$5, is_favorite=$6, folder_id=$7, is_unread=$8, is_archived=$9, is_reading_list=$10, updated_at=now() WHERE id=$11 AND owner_id=$12").bind(&title).bind(desc.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_fav).bind(folder_id).bind(is_unread).bind(is_archived).bind(is_reading_list).bind(id).bind(owner).execute(pool).await;
             if let Some(tags) = args.get("tags").and_then(|v| v.as_array()) {
                 let _ = sqlx::query("DELETE FROM item_tags WHERE item_id=$1")
                     .bind(id)
@@ -583,6 +604,44 @@ async fn call_tool(
                     json!({"content":[{"type":"text","text": format!("moved {moved} items")}], "structuredContent": {"moved": moved}})
                 }
                 Err(e) => err(&format!("{}: {}", e.code, e.message)),
+            }
+        }
+        "list_reading_list" => {
+            let archived = args
+                .get("archived")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let items = list_items(
+                pool,
+                owner,
+                None,
+                None,
+                None,
+                false,
+                ReadFilter::new(None, Some(archived), Some(true)),
+            )
+            .await;
+            json!({"content":[{"type":"text","text": serde_json::to_string_pretty(&items).unwrap()}], "structuredContent": {"items": items}})
+        }
+        "add_to_reading_list" | "remove_from_reading_list" => {
+            let enabled = name == "add_to_reading_list";
+            let ids: Vec<Uuid> = args
+                .get("item_ids")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().and_then(|s| s.parse::<Uuid>().ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() {
+                return err("item_ids required");
+            }
+            match set_reading_list(pool, owner, &ids, enabled).await {
+                Ok(updated) => {
+                    json!({"content":[{"type":"text","text": format!("updated {updated} items")}], "structuredContent": {"ok": true, "updated": updated}})
+                }
+                Err(_) => err("failed to update reading list"),
             }
         }
         "list_tags" => {

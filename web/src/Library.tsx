@@ -256,7 +256,7 @@ function FolderEditor({ folder, folders, onClose, onSaved }: {
   )
 }
 
-export function Library({ items, folders, onFoldersChange, onMoveItems, onToast, loading, version, onOpen, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onCopy, onRecordLink, onAdd }: {
+export function Library({ items, folders, onFoldersChange, onMoveItems, onToast, loading, version, onOpen, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onToggleReadingList, onCopy, onRecordLink, onAdd }: {
   items: Item[]
   folders: Folder[]
   onFoldersChange: (folders: Folder[]) => void
@@ -270,6 +270,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
   onToggleFav: (it: Item) => void
   onToggleRead: (it: Item) => void
   onToggleArchive: (it: Item) => void
+  onToggleReadingList: (it: Item) => void
   onCopy: (it: Item) => void
   onRecordLink: (it: Item, link: ItemLink) => void
   onAdd: () => void
@@ -475,7 +476,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
     [stateFiltered, q],
   )
   const readingList = useMemo(
-    () => items.filter(i => i.is_unread && !i.is_archived && matches(i, q)).sort(byFolderTree),
+    () => items.filter(i => i.is_reading_list && !i.is_archived && matches(i, q)).sort(byFolderTree),
     [items, q, orderIndex],
   )
 
@@ -604,6 +605,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
       onToggleFav={onToggleFav}
       onToggleRead={onToggleRead}
       onToggleArchive={onToggleArchive}
+      onToggleReadingList={onToggleReadingList}
       onCopy={onCopy}
       onPreview={startPreview}
       onPreviewEnd={endPreview}
@@ -846,7 +848,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
       {tab === 'reading' && readingList.length === 0 && (
         <div className="empty">
           <span className="ring"><Icon name="bookopen" size={22} /></span>
-          <h3>{q ? 'No matches' : 'Nothing to read'}</h3>
+          <h3>{q ? 'No matches' : 'Reading list is empty'}</h3>
           {q && <button className="btn ghost" onClick={() => setQ('')}>Clear</button>}
         </div>
       )}
@@ -995,6 +997,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
           onToggleFav={onToggleFav}
           onToggleRead={onToggleRead}
           onToggleArchive={onToggleArchive}
+          onToggleReadingList={onToggleReadingList}
           onCopy={onCopy}
         />
       )}

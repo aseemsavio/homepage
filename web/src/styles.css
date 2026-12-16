@@ -1357,3 +1357,8 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
   .card-hit { padding-right: 100px; }
   .lib-state { flex: 1; min-width: 120px; }
 }
+.state-chip.reading { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.iconbtn.bookmark.on, .card-tools .bookmark.on, .result-actions .bookmark.on { color: var(--green); }
+@media (max-width: 720px) {
+  .card-hit { padding-right: 134px; }
+}

@@ -46,7 +46,7 @@ export function ConfirmDialog({ title, body, confirmLabel = 'Delete', onConfirm,
   )
 }
 
-export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onCopy, onPreview, onPreviewEnd, index = 0, selectable = false, selected = false, onSelect, onDragStartItem }: {
+export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onToggleReadingList, onCopy, onPreview, onPreviewEnd, index = 0, selectable = false, selected = false, onSelect, onDragStartItem }: {
   item: Item
   onOpen: (it: Item) => void
   onDetail: (it: Item) => void
@@ -55,6 +55,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
   onToggleFav: (it: Item) => void
   onToggleRead: (it: Item) => void
   onToggleArchive: (it: Item) => void
+  onToggleReadingList: (it: Item) => void
   onCopy: (it: Item) => void
   onPreview?: (it: Item, rect: DOMRect) => void
   onPreviewEnd?: () => void
@@ -105,7 +106,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
     if (menuPos) { setMenuPos(null); return }
     const r = e.currentTarget.getBoundingClientRect()
     const width = 196
-    const height = 300
+    const height = 340
     let x = Math.min(r.right - width, window.innerWidth - width - 10)
     x = Math.max(10, x)
     let y = r.bottom + 6
@@ -153,8 +154,9 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
         <span className="card-txt">
           <span className="card-title">{item.title}</span>
           <span className="card-sub">{cardSubtitle(item)}</span>
-          {(item.is_unread || item.is_archived) && (
+          {(item.is_unread || item.is_archived || item.is_reading_list) && (
             <span className="card-state">
+              {item.is_reading_list && <span className="state-chip reading">Reading list</span>}
               {item.is_unread && <span className="state-chip">Unread</span>}
               {item.is_archived && <span className="state-chip archived">Archived</span>}
             </span>
@@ -163,6 +165,14 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
       </button>
 
       <div className={`card-tools ${menuPos ? 'pinned' : ''}`}>
+        <button
+          className={`iconbtn bookmark ${item.is_reading_list ? 'on' : ''}`}
+          onClick={() => onToggleReadingList(item)}
+          aria-label={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
+          title={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
+        >
+          <Icon name="bookmark" size={14} />
+        </button>
         <button
           className={`iconbtn read ${!item.is_unread ? 'on' : ''}`}
           onClick={() => onToggleRead(item)}
@@ -193,6 +203,9 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
             <button onClick={() => { setMenuPos(null); onOpen(item) }}><Icon name="external" size={15} /> Open</button>
             <button onClick={() => { setMenuPos(null); onDetail(item) }}><Icon name="eye" size={15} /> Details</button>
             <button onClick={() => { setMenuPos(null); onCopy(item) }}><Icon name="copy" size={15} /> Copy link</button>
+            <button onClick={() => { setMenuPos(null); onToggleReadingList(item) }}>
+              <Icon name="bookmark" size={15} /> {item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
+            </button>
             <button onClick={() => { setMenuPos(null); onToggleRead(item) }}>
               <Icon name={item.is_unread ? 'check' : 'bookopen'} size={15} /> {item.is_unread ? 'Mark read' : 'Mark unread'}
             </button>
@@ -228,7 +241,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
 }
 
 /** Full detail for one item, reusing the existing overlay/sheet pattern. */
-export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onCopy }: {
+export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onToggleReadingList, onCopy }: {
   item: Item
   onClose: () => void
   onOpen: (it: Item) => void
@@ -238,6 +251,7 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
   onToggleFav: (it: Item) => void
   onToggleRead: (it: Item) => void
   onToggleArchive: (it: Item) => void
+  onToggleReadingList: (it: Item) => void
   onCopy: (it: Item) => void
 }) {
   const sheetRef = useRef<HTMLDivElement | null>(null)
@@ -258,8 +272,17 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
             <h2>{item.title}</h2>
             <span className="detail-sub">
               {item.folder_name || 'Home'} · {item.type} · {item.is_archived ? 'Archived' : item.is_unread ? 'Unread' : 'Read'}
+              {item.is_reading_list ? ' · Reading list' : ''}
             </span>
           </div>
+          <button
+            className={`iconbtn ${item.is_reading_list ? 'on' : ''}`}
+            onClick={() => onToggleReadingList(item)}
+            aria-label={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
+            title={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
+          >
+            <Icon name="bookmark" size={16} />
+          </button>
           <button
             className={`iconbtn read ${!item.is_unread ? 'on' : ''}`}
             onClick={() => onToggleRead(item)}

@@ -363,13 +363,14 @@ pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item>
         is_favorite: bool,
         is_unread: bool,
         is_archived: bool,
+        is_reading_list: bool,
         created_at: time::OffsetDateTime,
         updated_at: time::OffsetDateTime,
     }
     let row = sqlx::query_as::<_, Row>(
         r#"
         SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
-               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.created_at, i.updated_at
+               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.is_reading_list, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id WHERE i.id=$1 AND i.owner_id=$2
     "#,
     )
@@ -402,6 +403,7 @@ pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item>
         is_favorite: row.is_favorite,
         is_unread: row.is_unread,
         is_archived: row.is_archived,
+        is_reading_list: row.is_reading_list,
         tags,
         links: links
             .into_iter()
@@ -433,6 +435,7 @@ struct ItemRow {
     is_favorite: bool,
     is_unread: bool,
     is_archived: bool,
+    is_reading_list: bool,
     created_at: time::OffsetDateTime,
     updated_at: time::OffsetDateTime,
 }
@@ -505,6 +508,7 @@ async fn hydrate_items(pool: &PgPool, rows: Vec<ItemRow>) -> Vec<Item> {
             is_favorite: r.is_favorite,
             is_unread: r.is_unread,
             is_archived: r.is_archived,
+            is_reading_list: r.is_reading_list,
             tags: tags_by.remove(&r.id).unwrap_or_default(),
             links: links_by.remove(&r.id).unwrap_or_default(),
             created_at: r.created_at,
@@ -520,7 +524,7 @@ async fn load_items_by_ids(pool: &PgPool, owner_id: Uuid, ids: &[Uuid]) -> Vec<I
     let rows = sqlx::query_as::<_, ItemRow>(
         r#"
         SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
-               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.created_at, i.updated_at
+               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.is_reading_list, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id
         WHERE i.owner_id=$1 AND i.id = ANY($2)
     "#,
@@ -539,11 +543,16 @@ async fn load_items_by_ids(pool: &PgPool, owner_id: Uuid, ids: &[Uuid]) -> Vec<I
 pub struct ReadFilter {
     pub unread: Option<bool>,
     pub archived: Option<bool>,
+    pub reading_list: Option<bool>,
 }
 
 impl ReadFilter {
-    pub fn new(unread: Option<bool>, archived: Option<bool>) -> Self {
-        Self { unread, archived }
+    pub fn new(unread: Option<bool>, archived: Option<bool>, reading_list: Option<bool>) -> Self {
+        Self {
+            unread,
+            archived,
+            reading_list,
+        }
     }
     pub fn archived_only(self) -> bool {
         self.archived.unwrap_or(false)
@@ -566,7 +575,7 @@ pub async fn list_items(
     let rows = sqlx::query_as::<_, ItemRow>(
         r#"
         SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
-               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.created_at, i.updated_at
+               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.is_reading_list, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id
         WHERE i.owner_id=$1
           AND ($2::uuid IS NULL OR i.folder_id=$2)
@@ -579,6 +588,7 @@ pub async fn list_items(
                           WHERE l.item_id=i.id AND lower(lt.tag)=lower($5)))
           AND ($6::bool IS NULL OR i.is_unread=$6)
           AND i.is_archived=$7
+          AND ($8::bool IS NULL OR i.is_reading_list=$8)
         ORDER BY i.is_favorite DESC, i.updated_at DESC
     "#,
     )
@@ -589,6 +599,7 @@ pub async fn list_items(
     .bind(tag_filter.as_deref())
     .bind(unread_filter)
     .bind(archived)
+    .bind(read_filter.reading_list)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -604,6 +615,7 @@ pub struct ListQuery {
     pub favorite: Option<bool>,
     pub unread: Option<bool>,
     pub archived: Option<bool>,
+    pub reading_list: Option<bool>,
 }
 
 pub async fn h_list_items(
@@ -618,7 +630,7 @@ pub async fn h_list_items(
         q.type_,
         q.tag,
         q.favorite.unwrap_or(false),
-        ReadFilter::new(q.unread, q.archived),
+        ReadFilter::new(q.unread, q.archived, q.reading_list),
     )
     .await;
     Json(serde_json::json!({"items": items, "count": items.len()}))
@@ -696,10 +708,11 @@ pub async fn h_create_item(
     let color = input.color.clone().unwrap_or_else(|| "#0a0a0a".to_string());
     let is_unread = input.is_unread.unwrap_or(true);
     let is_archived = input.is_archived.unwrap_or(false);
+    let is_reading_list = input.is_reading_list.unwrap_or(false);
     let id = Uuid::new_v4();
     let tx = state.pool.begin().await.unwrap();
     let mut tx = tx;
-    if let Err(e) = sqlx::query(r#"INSERT INTO items (id, owner_id, folder_id, title, description, icon, color, type, is_unread, is_archived) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"#).bind(id).bind(owner).bind(folder_id).bind(&title).bind(input.description.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_unread).bind(is_archived).execute(&mut *tx).await {
+    if let Err(e) = sqlx::query(r#"INSERT INTO items (id, owner_id, folder_id, title, description, icon, color, type, is_unread, is_archived, is_reading_list) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"#).bind(id).bind(owner).bind(folder_id).bind(&title).bind(input.description.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_unread).bind(is_archived).bind(is_reading_list).execute(&mut *tx).await {
         let _ = tx.rollback().await;
         tracing::error!(error = %e, "create item failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "internal server error"}))).into_response();
@@ -805,6 +818,7 @@ pub async fn h_quick_create(
         tags: input.tags,
         is_unread: input.is_unread,
         is_archived: input.is_archived,
+        is_reading_list: input.is_reading_list,
         links: Some(vec![CreateLinkInput {
             url: url.clone(),
             label: input.link_label,
@@ -842,6 +856,7 @@ pub async fn h_update_item(
     let is_fav = input.is_favorite.unwrap_or(ex.is_favorite);
     let is_unread = input.is_unread.unwrap_or(ex.is_unread);
     let is_archived = input.is_archived.unwrap_or(ex.is_archived);
+    let is_reading_list = input.is_reading_list.unwrap_or(ex.is_reading_list);
     let folder_id: Option<Uuid> = if let Some(fid) = input.folder_id {
         let ok: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM folders WHERE id=$1 AND owner_id=$2")
@@ -868,8 +883,8 @@ pub async fn h_update_item(
     } else {
         ex.folder_id
     };
-    let _ = sqlx::query(r#"UPDATE items SET title=$1, description=$2, icon=$3, color=$4, type=$5, is_favorite=$6, folder_id=$7, is_unread=$8, is_archived=$9, updated_at=now() WHERE id=$10 AND owner_id=$11"#)
-        .bind(&title).bind(desc.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_fav).bind(folder_id).bind(is_unread).bind(is_archived).bind(id).bind(owner).execute(&state.pool).await;
+    let _ = sqlx::query(r#"UPDATE items SET title=$1, description=$2, icon=$3, color=$4, type=$5, is_favorite=$6, folder_id=$7, is_unread=$8, is_archived=$9, is_reading_list=$10, updated_at=now() WHERE id=$11 AND owner_id=$12"#)
+        .bind(&title).bind(desc.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_fav).bind(folder_id).bind(is_unread).bind(is_archived).bind(is_reading_list).bind(id).bind(owner).execute(&state.pool).await;
     if let Some(tags) = input.tags {
         let _ = sqlx::query("DELETE FROM item_tags WHERE item_id=$1")
             .bind(id)
@@ -1190,6 +1205,55 @@ pub async fn h_delete_folder(
     }
 }
 
+pub async fn set_reading_list(
+    pool: &PgPool,
+    owner: Uuid,
+    item_ids: &[Uuid],
+    enabled: bool,
+) -> Result<u64, sqlx::Error> {
+    if item_ids.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        "UPDATE items SET is_reading_list=$1, updated_at=now() WHERE owner_id=$2 AND id = ANY($3)",
+    )
+    .bind(enabled)
+    .bind(owner)
+    .bind(item_ids)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn h_set_reading_list(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<ReadingListInput>,
+) -> impl IntoResponse {
+    match set_reading_list(
+        &state.pool,
+        auth.effective_user_id,
+        &input.item_ids,
+        input.enabled,
+    )
+    .await
+    {
+        Ok(updated) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "updated": updated})),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "reading list update failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "internal server error"})),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn h_bulk_move_items(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -1232,6 +1296,7 @@ pub struct SearchQuery {
     pub page_size: Option<u32>,
     pub unread: Option<bool>,
     pub archived: Option<bool>,
+    pub reading_list: Option<bool>,
 }
 #[derive(Debug, Deserialize)]
 pub struct AutocompleteQuery {
@@ -1330,6 +1395,7 @@ pub async fn search_candidates(
         WHERE i.owner_id = $1
           AND ($6::bool IS NULL OR i.is_unread=$6)
           AND i.is_archived=$7
+          AND ($8::bool IS NULL OR i.is_reading_list=$8)
         ORDER BY GREATEST(
           similarity(i.title, $3),
           similarity(left(coalesce(i.description, ''), 200), $3),
@@ -1345,6 +1411,7 @@ pub async fn search_candidates(
     .bind(tokens.as_slice())
     .bind(unread_filter)
     .bind(archived)
+    .bind(read_filter.reading_list)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -1423,7 +1490,7 @@ pub async fn h_search(
         &qv,
         page,
         page_size,
-        ReadFilter::new(q.unread, q.archived),
+        ReadFilter::new(q.unread, q.archived, q.reading_list),
     )
     .await;
     let results: Vec<serde_json::Value> = scored
