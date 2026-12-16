@@ -2211,7 +2211,7 @@ async fn main() {
         .route("/.well-known/oauth-protected-resource/mcp", get(h_wk_protected_resource))
         .route("/.well-known/oauth-authorization-server", get(h_wk_auth_server))
         .route("/.well-known/openid-configuration", get(h_wk_openid))
-        .route("/api/me", get(api::h_me))
+        .route("/api/me", get(api::h_me).patch(api::h_update_me))
         .route("/api/users", get(api::h_users))
         .route("/api/items", get(api::h_list_items).post(api::h_create_item))
         .route("/api/items/quick", post(api::h_quick_create))

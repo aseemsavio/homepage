@@ -160,6 +160,12 @@ export default function App() {
     if (!chosen) { setEditItem(it); return }
     window.open(chosen.url, '_blank', 'noopener')
     remember(it, chosen)
+    if (user?.settings?.mark_read_on_open && it.is_unread) {
+      setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_unread: false } : x))
+      api.update(it.id, { is_unread: false })
+        .then(r => setItems(prev => prev.map(x => x.id === it.id ? r.item : x)))
+        .catch(() => { load() })
+    }
   }
 
   const recordLink = (it: Item, link: ItemLink) => { remember(it, link) }
@@ -198,6 +204,35 @@ export default function App() {
       const r = await api.update(it.id, { is_favorite: !it.is_favorite })
       setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
     } catch { load() }
+  }
+
+  const toggleRead = async (it: Item) => {
+    const next = !it.is_unread
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_unread: next } : x))
+    try {
+      const r = await api.update(it.id, { is_unread: next })
+      setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
+    } catch { load() }
+  }
+
+  const toggleArchive = async (it: Item) => {
+    const next = !it.is_archived
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_archived: next } : x))
+    try {
+      const r = await api.update(it.id, { is_archived: next })
+      setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
+    } catch { load() }
+  }
+
+  const toggleReadOnOpen = async () => {
+    const cur = !!user?.settings?.mark_read_on_open
+    setUser(u => u ? { ...u, settings: { mark_read_on_open: !cur } } : u)
+    try {
+      const r = await api.updateMe({ mark_read_on_open: !cur })
+      setUser(r.user)
+    } catch {
+      setUser(u => u ? { ...u, settings: { mark_read_on_open: cur } } : u)
+    }
   }
 
   const moveItems = async (ids: string[], folderId: string | null) => {
@@ -289,6 +324,9 @@ export default function App() {
                     <Icon name="users" size={15} /> Users
                   </button>
                 )}
+                <button onClick={toggleReadOnOpen} aria-pressed={!!user.settings?.mark_read_on_open}>
+                  <Icon name={user.settings?.mark_read_on_open ? 'check' : 'bookopen'} size={15} /> Mark read on open
+                </button>
                 <button onClick={() => { window.location.href = '/auth/logout' }}>
                   <Icon name="logout" size={15} /> Sign out
                 </button>
@@ -334,6 +372,8 @@ export default function App() {
           onEdit={setEditItem}
           onDelete={doDelete}
           onToggleFav={toggleFav}
+          onToggleRead={toggleRead}
+          onToggleArchive={toggleArchive}
           onCopy={copyItem}
           onRecordLink={recordLink}
           onAdd={() => { setAddUrl(''); setAddOpen(true) }}
@@ -347,6 +387,8 @@ export default function App() {
           onEdit={setEditItem}
           onDelete={doDelete}
           onToggleFav={toggleFav}
+          onToggleRead={toggleRead}
+          onToggleArchive={toggleArchive}
           onCopy={copyItem}
           onActiveChange={setSearchOpen}
           navSignal={navSignal}

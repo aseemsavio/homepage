@@ -12,6 +12,8 @@ type Props = {
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
+  onToggleRead: (it: Item) => void
+  onToggleArchive: (it: Item) => void
   onCopy: (it: Item) => void
   onActiveChange?: (active: boolean) => void
   /** Incremented by the shell when the user navigates home while already on `/`. */
@@ -54,13 +56,14 @@ function pageList(page: number, pages: number): (number | 'gap')[] {
   return out
 }
 
-function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCopy, onMenu, onPreview, onPreviewEnd }: {
+function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onToggleRead, onCopy, onMenu, onPreview, onPreviewEnd }: {
   hit: { score: number; item: Item }
   index: number
   active: boolean
   onOpen: (it: Item) => void
   onActivate: (i: number) => void
   onToggleFav: (it: Item) => void
+  onToggleRead: (it: Item) => void
   onCopy: (it: Item) => void
   onMenu: (e: React.MouseEvent<HTMLButtonElement>, it: Item) => void
   onPreview?: (it: Item, rect: DOMRect) => void
@@ -94,11 +97,21 @@ function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCop
           <span className="result-title">{it.title}</span>
           <span className="result-line">
             <span className="result-folder">{it.folder_name || 'Home'}</span>
+            {it.is_unread && <span className="result-tag">Unread</span>}
+            {it.is_archived && <span className="result-tag">Archived</span>}
             {it.tags.slice(0, 3).map(t => <span key={t} className="result-tag">#{t}</span>)}
           </span>
         </span>
       </button>
       <div className="result-actions">
+        <button
+          className={`iconbtn read ${!it.is_unread ? 'on' : ''}`}
+          onClick={() => onToggleRead(it)}
+          aria-label={it.is_unread ? 'Mark read' : 'Mark unread'}
+          title={it.is_unread ? 'Mark read' : 'Mark unread'}
+        >
+          <Icon name={it.is_unread ? 'check' : 'bookopen'} size={14} />
+        </button>
         <button
           className={`iconbtn star ${it.is_favorite ? 'on' : ''}`}
           onClick={() => onToggleFav(it)}
@@ -119,7 +132,7 @@ function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onCop
 }
 
 export function SearchStage({
-  recent, inputRef, onOpen, onAdd, onEdit, onDelete, onToggleFav, onCopy, onActiveChange, navSignal = 0,
+  recent, inputRef, onOpen, onAdd, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onCopy, onActiveChange, navSignal = 0,
 }: Props) {
   const [q, setQ] = useState('')
   const [submitted, setSubmitted] = useState('')
@@ -135,6 +148,8 @@ export function SearchStage({
   const [menu, setMenu] = useState<{ item: Item; x: number; y: number } | null>(null)
   const [askDelete, setAskDelete] = useState<Item | null>(null)
   const [preview, setPreview] = useState<{ id: string; linkId: string; rect: DOMRect; state: 'loading' | 'ok' | 'none' } | null>(null)
+  const [readingOnly, setReadingOnly] = useState(false)
+  const readingOnlyRef = useRef(false)
   const draft = useMemo(() => linkDraft(q), [q])
 
   const localRef = useRef<HTMLInputElement | null>(null)
@@ -158,7 +173,7 @@ export function SearchStage({
     ctrlRef.current = ctrl
     setLoading(true)
     setError('')
-    api.search(term, nextPage, ctrl.signal)
+    api.search(term, nextPage, ctrl.signal, readingOnlyRef.current ? { unread: true } : undefined)
       .then(r => {
         if (ctrl.signal.aborted) return
         setData(r)
@@ -408,6 +423,44 @@ export function SearchStage({
     onToggleFav(it)
   }
 
+  const toggleRead = (it: Item) => {
+    if (readingOnlyRef.current && it.is_unread) {
+      setData(d => d ? {
+        ...d,
+        total: Math.max(0, d.total - 1),
+        count: Math.max(0, d.count - 1),
+        items: d.items.filter(h => h.item.id !== it.id),
+      } : d)
+    } else {
+      setData(d => d ? {
+        ...d,
+        items: d.items.map(h => h.item.id === it.id
+          ? { ...h, item: { ...h.item, is_unread: !h.item.is_unread } }
+          : h),
+      } : d)
+    }
+    onToggleRead(it)
+  }
+
+  const toggleArchive = (it: Item) => {
+    if (!it.is_archived) {
+      setData(d => d ? {
+        ...d,
+        total: Math.max(0, d.total - 1),
+        count: Math.max(0, d.count - 1),
+        items: d.items.filter(h => h.item.id !== it.id),
+      } : d)
+    }
+    onToggleArchive(it)
+  }
+
+  const toggleReadingOnly = () => {
+    const next = !readingOnly
+    setReadingOnly(next)
+    readingOnlyRef.current = next
+    if (submitted) run(submitted, 1)
+  }
+
   const removeHit = (it: Item) => {
     setData(d => d ? {
       ...d,
@@ -422,7 +475,7 @@ export function SearchStage({
     endPreview()
     const r = e.currentTarget.getBoundingClientRect()
     const width = 192
-    const height = 238
+    const height = 300
     let x = Math.min(r.right - width, window.innerWidth - width - 12)
     x = Math.max(12, x)
     let y = r.bottom + 8
@@ -550,6 +603,14 @@ export function SearchStage({
                   {stale && <span className="search-stale">for “{submitted}”</span>}
                 </div>
                 <div className="search-headmeta">
+                  <button
+                    type="button"
+                    className={`search-filter-btn ${readingOnly ? 'on' : ''}`}
+                    aria-pressed={readingOnly}
+                    onClick={toggleReadingOnly}
+                  >
+                    <Icon name="bookopen" size={12} /> Reading list
+                  </button>
                   {!loading && pages > 1 && <span className="search-sheet-page">{page} / {pages}</span>}
                 </div>
               </header>
@@ -590,6 +651,7 @@ export function SearchStage({
                       onOpen={openResult}
                       onActivate={setActive}
                       onToggleFav={toggleFav}
+                      onToggleRead={toggleRead}
                       onCopy={onCopy}
                       onMenu={openMenu}
                       onPreview={startPreview}
@@ -658,6 +720,12 @@ export function SearchStage({
             <button onClick={() => { setMenu(null); onCopy(menu.item) }}>
               <Icon name="copy" size={15} /> Copy link
             </button>
+            <button onClick={() => { setMenu(null); toggleRead(menu.item) }}>
+              <Icon name={menu.item.is_unread ? 'check' : 'bookopen'} size={15} /> {menu.item.is_unread ? 'Mark read' : 'Mark unread'}
+            </button>
+            <button onClick={() => { setMenu(null); toggleArchive(menu.item) }}>
+              <Icon name={menu.item.is_archived ? 'unarchive' : 'archive'} size={15} /> {menu.item.is_archived ? 'Unarchive' : 'Archive'}
+            </button>
             <button onClick={() => { setMenu(null); setDetail(menu.item) }}>
               <Icon name="eye" size={15} /> Details
             </button>
@@ -690,6 +758,8 @@ export function SearchStage({
           onEdit={(it) => { setDetail(null); onEdit(it) }}
           onDelete={(it) => { setDetail(null); removeHit(it) }}
           onToggleFav={toggleFav}
+          onToggleRead={toggleRead}
+          onToggleArchive={toggleArchive}
           onCopy={onCopy}
         />
       )}

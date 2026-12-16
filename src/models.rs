@@ -23,6 +23,7 @@ pub struct User {
     pub avatar_url: Option<String>,
     pub is_admin: bool,
     pub can_impersonate: bool,
+    pub mark_read_on_open: bool,
     #[serde(serialize_with = "serialize_rfc3339")]
     pub created_at: OffsetDateTime,
 }
@@ -73,6 +74,8 @@ pub struct Item {
     #[serde(rename = "type")]
     pub type_: String,
     pub is_favorite: bool,
+    pub is_unread: bool,
+    pub is_archived: bool,
     pub tags: Vec<String>,
     pub links: Vec<ItemLink>,
     #[serde(serialize_with = "serialize_rfc3339")]
@@ -100,6 +103,8 @@ pub struct CreateItemInput {
     pub folder_id: Option<Uuid>,
     pub folder_name: Option<String>,
     pub tags: Option<Vec<String>>,
+    pub is_unread: Option<bool>,
+    pub is_archived: Option<bool>,
     pub links: Option<Vec<CreateLinkInput>>,
     pub url: Option<String>,
 }
@@ -116,6 +121,8 @@ pub struct QuickCreateInput {
     pub folder_id: Option<Uuid>,
     pub folder_name: Option<String>,
     pub tags: Option<Vec<String>>,
+    pub is_unread: Option<bool>,
+    pub is_archived: Option<bool>,
     pub link_label: Option<String>,
     pub link_icon: Option<String>,
     pub link_tags: Option<Vec<String>>,
@@ -133,6 +140,8 @@ pub struct UpdateItemInput {
     pub folder_name: Option<String>,
     pub tags: Option<Vec<String>>,
     pub is_favorite: Option<bool>,
+    pub is_unread: Option<bool>,
+    pub is_archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -165,6 +174,11 @@ pub struct UpdateFolderInput {
 pub struct ReorderFoldersInput {
     pub parent_id: Option<Uuid>,
     pub ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateMeInput {
+    pub mark_read_on_open: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

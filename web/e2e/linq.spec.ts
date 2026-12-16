@@ -287,6 +287,83 @@ test('nested folders: drag item and drag folder in the library tree', async ({ p
   }).toBe(dst.folder.id);
 });
 
+test('read-later: unread state, reading list, archive view, card and sheet actions', async ({ page, request }) => {
+  const s = Date.now();
+  const title = `Read Later E2E ${s}`;
+  const created = await (await request.post(BASE + '/api/items/quick', { data: { url: `https://rl-${s}.example.com/app`, title } })).json();
+  const id = created.item.id;
+  expect(created.item.is_unread).toBe(true);
+  expect(created.item.is_archived).toBe(false);
+  await page.goto(BASE + '/library');
+  await page.getByLabel('Filter library').fill(title);
+  const card = page.locator('.card').filter({ hasText: title }).first();
+  await expect(card).toBeVisible();
+  await expect(card.locator('.state-chip', { hasText: 'Unread' })).toBeVisible();
+  // One-click read toggle on the card.
+  await card.getByLabel('Mark read', { exact: true }).click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(false);
+  await expect(card.locator('.state-chip', { hasText: 'Unread' })).toHaveCount(0);
+  await card.getByLabel('Mark unread', { exact: true }).click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(true);
+  // Item sheet can mark read and archive.
+  await card.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Details', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: title });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Mark read', { exact: true }).click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(false);
+  await dialog.getByLabel('Archive', { exact: true }).click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_archived).toBe(true);
+  await page.keyboard.press('Escape');
+  // Archived items leave the active view and appear in Archive.
+  await expect(page.locator('.card').filter({ hasText: title })).toHaveCount(0);
+  await page.locator('.archive-tab').click();
+  await expect(page.locator('.card').filter({ hasText: title }).first()).toBeVisible();
+  const archivedCard = page.locator('.card').filter({ hasText: title }).first();
+  await expect(archivedCard.locator('.state-chip', { hasText: 'Archived' })).toBeVisible();
+  // Unarchive from the card menu restores it to the active view.
+  await archivedCard.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Unarchive', exact: true }).click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_archived).toBe(false);
+  await page.locator('.archive-tab').click();
+  // Reading list shows unread items.
+  await request.patch(`${BASE}/api/items/${id}`, { data: { is_unread: true } });
+  await page.reload();
+  await page.getByLabel('Filter library').fill(title);
+  await page.getByRole('tab', { name: /Reading list/ }).click();
+  await expect(page.locator('.card').filter({ hasText: title }).first()).toBeVisible();
+  // Account setting toggle is exposed.
+  await page.getByLabel('Account').click();
+  const toggle = page.getByRole('button', { name: /Mark read on open/ });
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/me`)).json()).user.settings.mark_read_on_open).toBe(true);
+  await toggle.click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/me`)).json()).user.settings.mark_read_on_open).toBe(false);
+  await request.delete(`${BASE}/api/items/${id}`);
+});
+
+test('read-later: mark read on open setting', async ({ page, request }) => {
+  const s = Date.now();
+  const title = `Mark Open E2E ${s}`;
+  const created = await (await request.post(BASE + '/api/items/quick', { data: { url: `https://mo-${s}.example.com/app`, title } })).json();
+  const id = created.item.id;
+  expect(created.item.is_unread).toBe(true);
+  await request.patch(BASE + '/api/me', { data: { mark_read_on_open: true } });
+  await page.addInitScript(() => {
+    const w = window as any
+    w.open = () => null
+  });
+  await page.goto(BASE + '/library');
+  await page.getByLabel('Filter library').fill(title);
+  const card = page.locator('.card').filter({ hasText: title }).first();
+  await expect(card).toBeVisible();
+  await card.locator('.card-hit').click();
+  await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(false);
+  await request.patch(BASE + '/api/me', { data: { mark_read_on_open: false } });
+  await request.delete(`${BASE}/api/items/${id}`);
+});
+
 test.describe('real Zitadel login (opt-in)', () => {
   test.skip(!process.env.E2E_REAL_LOGIN, 'set E2E_REAL_LOGIN=1 and BASE_URL to the auth stack');
   test('login via Zitadel as admin', async ({ page }) => {

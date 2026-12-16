@@ -7,7 +7,7 @@ import { Icon } from './icons'
 
 const SIZES = [12, 24, 48] as const
 type Size = typeof SIZES[number]
-type Section = 'app' | 'link' | 'fav'
+type Section = 'app' | 'link' | 'fav' | 'reading'
 type Tab = 'all' | Section
 
 const FOLDER_COLORS = ['#1ed760', '#539df5', '#ffa42b', '#f3727f', '#b3b3b3']
@@ -256,7 +256,7 @@ function FolderEditor({ folder, folders, onClose, onSaved }: {
   )
 }
 
-export function Library({ items, folders, onFoldersChange, onMoveItems, onToast, loading, version, onOpen, onEdit, onDelete, onToggleFav, onCopy, onRecordLink, onAdd }: {
+export function Library({ items, folders, onFoldersChange, onMoveItems, onToast, loading, version, onOpen, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onCopy, onRecordLink, onAdd }: {
   items: Item[]
   folders: Folder[]
   onFoldersChange: (folders: Folder[]) => void
@@ -268,14 +268,18 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
+  onToggleRead: (it: Item) => void
+  onToggleArchive: (it: Item) => void
   onCopy: (it: Item) => void
   onRecordLink: (it: Item, link: ItemLink) => void
   onAdd: () => void
 }) {
   const [tab, setTab] = useState<Tab>('all')
   const [q, setQ] = useState('')
-  const [sizes, setSizes] = useState<Record<Section, Size>>({ app: 12, link: 12, fav: 12 })
-  const [pages, setPages] = useState<Record<Section, number>>({ app: 1, link: 1, fav: 1 })
+  const [archivedView, setArchivedView] = useState(false)
+  const [readFilter, setReadFilter] = useState<'all' | 'unread' | 'read'>('all')
+  const [sizes, setSizes] = useState<Record<Section, Size>>({ app: 12, link: 12, fav: 12, reading: 12 })
+  const [pages, setPages] = useState<Record<Section, number>>({ app: 1, link: 1, fav: 1, reading: 1 })
   const [detail, setDetail] = useState<Item | null>(null)
   const [folderOpen, setFolderOpen] = useState<Record<string, boolean>>({})
   const [folderPages, setFolderPages] = useState<Record<string, number>>({})
@@ -443,8 +447,17 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
     }
   }, [])
 
-  const allApps = useMemo(() => items.filter(i => i.type === 'app'), [items])
-  const allLinks = useMemo(() => items.filter(i => i.type !== 'app'), [items])
+  const inView = useMemo(
+    () => items.filter(i => archivedView ? i.is_archived : !i.is_archived),
+    [items, archivedView],
+  )
+  const stateFiltered = useMemo(
+    () => inView.filter(i => readFilter === 'all' || (readFilter === 'unread' ? i.is_unread : !i.is_unread)),
+    [inView, readFilter],
+  )
+  const archivedCount = useMemo(() => items.filter(i => i.is_archived).length, [items])
+  const allApps = useMemo(() => stateFiltered.filter(i => i.type === 'app'), [stateFiltered])
+  const allLinks = useMemo(() => stateFiltered.filter(i => i.type !== 'app'), [stateFiltered])
   const orderIndex = useMemo(() => {
     const map = new Map<string, number>()
     ordered.forEach((f, i) => map.set(f.id, i))
@@ -458,11 +471,15 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
   const apps = useMemo(() => allApps.filter(i => matches(i, q)).sort(byFolderTree), [allApps, q, orderIndex])
   const links = useMemo(() => allLinks.filter(i => matches(i, q)).sort(byFolderTree), [allLinks, q, orderIndex])
   const favs = useMemo(
-    () => items.filter(i => i.is_favorite && matches(i, q)).sort(byTitle),
-    [items, q],
+    () => stateFiltered.filter(i => i.is_favorite && matches(i, q)).sort(byTitle),
+    [stateFiltered, q],
+  )
+  const readingList = useMemo(
+    () => items.filter(i => i.is_unread && !i.is_archived && matches(i, q)).sort(byFolderTree),
+    [items, q, orderIndex],
   )
 
-  useEffect(() => { setPages({ app: 1, link: 1, fav: 1 }); setFolderPages({}) }, [q, tab, sizes.app, sizes.link, sizes.fav])
+  useEffect(() => { setPages({ app: 1, link: 1, fav: 1, reading: 1 }); setFolderPages({}) }, [q, tab, sizes.app, sizes.link, sizes.fav, sizes.reading, archivedView, readFilter])
 
   const sections: Section[] = tab === 'all' ? ['app', 'link'] : [tab]
   const total = apps.length + links.length
@@ -585,6 +602,8 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
       onEdit={onEdit}
       onDelete={onDelete}
       onToggleFav={onToggleFav}
+      onToggleRead={onToggleRead}
+      onToggleArchive={onToggleArchive}
       onCopy={onCopy}
       onPreview={startPreview}
       onPreviewEnd={endPreview}
@@ -733,6 +752,17 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
       <div className="lib-head">
         <h1 className="lib-title">Library</h1>
         <div className="lib-tools">
+          <select
+            className="inp lib-state"
+            value={readFilter}
+            onChange={e => setReadFilter(e.target.value as 'all' | 'unread' | 'read')}
+            aria-label="Read state"
+            disabled={tab === 'reading'}
+          >
+            <option value="all">All states</option>
+            <option value="unread">Unread</option>
+            <option value="read">Read</option>
+          </select>
           <button className="btn ghost" onClick={() => { setNewOpen(o => !o); setNewErr('') }}>
             <Icon name="folderplus" size={14} /> New folder
           </button>
@@ -772,22 +802,56 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
           ['app', 'Apps', apps.length],
           ['link', 'Links', links.length],
           ['fav', 'Favorites', favs.length],
+          ['reading', 'Reading list', readingList.length],
         ] as const).map(([key, label, n]) => (
-          <button key={key} role="tab" aria-selected={tab === key} className={`tab ${tab === key ? 'on' : ''}`} onClick={() => setTab(key)}>
+          <button
+            key={key}
+            role="tab"
+            aria-selected={tab === key}
+            className={`tab ${tab === key ? 'on' : ''}`}
+            onClick={() => {
+              if (key === 'reading') { setArchivedView(false); setReadFilter('all') }
+              setTab(key)
+            }}
+          >
             {label} <i>{n}</i>
           </button>
         ))}
+        <button
+          type="button"
+          className={`tab archive-tab ${archivedView ? 'on' : ''}`}
+          aria-pressed={archivedView}
+          onClick={() => {
+            setArchivedView(v => !v)
+            if (tab === 'reading') setTab('all')
+          }}
+        >
+          <Icon name="archive" size={12} /> Archive <i>{archivedCount}</i>
+        </button>
       </div>
 
-      {total === 0 && !q && tab !== 'fav' && (
+      {total === 0 && !q && tab !== 'fav' && tab !== 'reading' && !archivedView && (
         <div className="empty">
           <span className="ring"><Icon name="grid" size={22} /></span>
           <h3>Nothing yet</h3>
           <button className="btn primary" onClick={onAdd}><Icon name="plus" size={14} /> Add link</button>
         </div>
       )}
+      {archivedView && items.every(i => !i.is_archived) && tab !== 'reading' && (
+        <div className="empty">
+          <span className="ring"><Icon name="archive" size={22} /></span>
+          <h3>Archive is empty</h3>
+        </div>
+      )}
+      {tab === 'reading' && readingList.length === 0 && (
+        <div className="empty">
+          <span className="ring"><Icon name="bookopen" size={22} /></span>
+          <h3>{q ? 'No matches' : 'Nothing to read'}</h3>
+          {q && <button className="btn ghost" onClick={() => setQ('')}>Clear</button>}
+        </div>
+      )}
 
-      {total === 0 && q && tab !== 'fav' && (
+      {total === 0 && q && tab !== 'fav' && tab !== 'reading' && (
         <div className="empty">
           <span className="ring"><Icon name="search" size={22} /></span>
           <h3>No matches</h3>
@@ -805,15 +869,15 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
       )}
 
       {sections.map(t => {
-        const list = t === 'app' ? apps : t === 'link' ? links : favs
-        if (total === 0 && t !== 'fav') return null
+        const list = t === 'app' ? apps : t === 'link' ? links : t === 'reading' ? readingList : favs
+        if (total === 0 && t !== 'fav' && t !== 'reading') return null
         const size = sizes[t]
         const favTotalPages = Math.max(1, Math.ceil(list.length / size))
-        if (list.length === 0 && (tab === 'all' || t === 'fav')) return null
+        if (list.length === 0 && (tab === 'all' || t === 'fav' || t === 'reading')) return null
         const favPage = Math.min(pages[t], favTotalPages)
         const slice = pageSlice(list, t)
-        const label = t === 'app' ? 'Apps' : t === 'link' ? 'Links' : 'Favorites'
-        const tree = t === 'fav' ? [] : pruneTree(buildTree(folders, list), !q && t === sections[0], foldersWithItems)
+        const label = t === 'app' ? 'Apps' : t === 'link' ? 'Links' : t === 'reading' ? 'Reading list' : 'Favorites'
+        const tree = (t === 'fav' || t === 'reading') ? [] : pruneTree(buildTree(folders, list), !q && t === sections[0], foldersWithItems)
         return (
           <section className="lib-section" key={t}>
             <div className="lib-section-head">
@@ -826,7 +890,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
                     </button>
                   ))}
                 </div>
-                {t === 'fav' && (
+                {(t === 'fav' || t === 'reading') && (
                   <div className="pagenav">
                     <button disabled={favPage <= 1} onClick={() => setPages(prev => ({ ...prev, [t]: favPage - 1 }))} aria-label="Previous page">
                       <Icon name="chevronLeft" size={14} />
@@ -842,7 +906,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
 
             {list.length === 0 && <div className="empty-line">None</div>}
 
-            {t === 'fav' ? (
+            {(t === 'fav' || t === 'reading') ? (
               <div className="grid">
                 {slice.map((it, i) => renderCard(it, i))}
               </div>
@@ -929,6 +993,8 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
           onEdit={onEdit}
           onDelete={onDelete}
           onToggleFav={onToggleFav}
+          onToggleRead={onToggleRead}
+          onToggleArchive={onToggleArchive}
           onCopy={onCopy}
         />
       )}

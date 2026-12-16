@@ -6,9 +6,10 @@ Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
 ## REST (`/api/*`)
 
 ```
-GET    /api/me                                   # current/effective user, impersonation state
+GET    /api/me                                   # current/effective user, impersonation state, settings.mark_read_on_open
+PATCH  /api/me                                   {mark_read_on_open: bool}
 GET    /api/users?q=                             # admin only (403 otherwise); basic user info + counts
-GET    /api/items?folder=&type=app|link&tag=&favorite=
+GET    /api/items?folder=&type=app|link&tag=&favorite=&unread=&archived=
 GET    /api/version                               # running build: {version, repo, git_sha?}
 GET    /api/items/{id}
 POST   /api/items          {title, description?, icon?, type?, color?, folder_id?|folder_name?, tags?, links?: [{url,label?,icon?,tags?}], url?}
@@ -26,7 +27,7 @@ DELETE /api/folders/{id}     # only empty, non-Home folders
 GET    /api/tags     POST /api/tags      # response includes created: true|false
 GET    /api/recent                       # UI only: 3 most used + 2 last used items (all their links)
 POST   /api/recent                       {item_id, link_id}
-GET    /api/search?q=&page=1&page_size=10 # typo-tolerant, all fields, paginated (page_size max 50)
+GET    /api/search?q=&page=1&page_size=10&unread=&archived= # typo-tolerant, all fields, paginated (page_size max 50)
 GET    /api/link-title?url=                      # best-effort page title for the add-link UI (guarded, SSRF-safe)
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
 POST   /api/items/{id}/links/{link_id}/preview   # fetch + cache the OpenGraph thumbnail (hover on a card, desktop)
@@ -64,6 +65,20 @@ Tools: `list_items`, `search_items`, `get_item`, `create_item`,
 `quick_create`, `update_item`, `delete_item`, `add_link`, `list_folders`,
 `create_folder`, `update_folder`, `reorder_folders`, `move_items`,
 `list_tags`, `get_stats`. Recents are intentionally not exposed to MCP.
+
+### Read-later state
+
+Items carry `is_unread` and `is_archived` (both additive). Existing items are
+read and not archived after migration; new items default to unread and not
+archived (`is_unread=true`, `is_archived=false`) and create calls may override
+either flag. `PATCH /api/items/{id}` toggles them. List and search filters use
+the same contract: `archived` absent or `false` excludes archived items,
+`archived=true` returns only archived; `unread` absent returns both,
+`unread=true` returns unread only, `unread=false` returns read only. Recents are
+unchanged. `GET/PATCH /api/me` expose `settings.mark_read_on_open`; when enabled
+the UI marks an unread item read when its primary link is opened. MCP mirrors
+the fields, filters and update flags on `list_items`, `search_items`,
+`create_item`, `quick_create` and `update_item`.
 
 ### Nested folders
 

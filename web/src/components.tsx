@@ -46,13 +46,15 @@ export function ConfirmDialog({ title, body, confirmLabel = 'Delete', onConfirm,
   )
 }
 
-export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onCopy, onPreview, onPreviewEnd, index = 0, selectable = false, selected = false, onSelect, onDragStartItem }: {
+export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onCopy, onPreview, onPreviewEnd, index = 0, selectable = false, selected = false, onSelect, onDragStartItem }: {
   item: Item
   onOpen: (it: Item) => void
   onDetail: (it: Item) => void
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
+  onToggleRead: (it: Item) => void
+  onToggleArchive: (it: Item) => void
   onCopy: (it: Item) => void
   onPreview?: (it: Item, rect: DOMRect) => void
   onPreviewEnd?: () => void
@@ -103,7 +105,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
     if (menuPos) { setMenuPos(null); return }
     const r = e.currentTarget.getBoundingClientRect()
     const width = 196
-    const height = 234
+    const height = 300
     let x = Math.min(r.right - width, window.innerWidth - width - 10)
     x = Math.max(10, x)
     let y = r.bottom + 6
@@ -113,7 +115,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
 
   return (
     <article
-      className={`card ${item.is_favorite ? 'fav' : ''} ${removing ? 'removing' : ''} ${selectable ? 'selectable' : ''} ${selected ? 'selected' : ''}`}
+      className={`card ${item.is_favorite ? 'fav' : ''} ${item.is_unread ? 'unread' : ''} ${item.is_archived ? 'archived' : ''} ${removing ? 'removing' : ''} ${selectable ? 'selectable' : ''} ${selected ? 'selected' : ''}`}
       style={{ animationDelay: `${Math.min(index, 14) * 26}ms` }}
       onMouseEnter={startPreview}
       onMouseLeave={stopPreview}
@@ -151,10 +153,24 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
         <span className="card-txt">
           <span className="card-title">{item.title}</span>
           <span className="card-sub">{cardSubtitle(item)}</span>
+          {(item.is_unread || item.is_archived) && (
+            <span className="card-state">
+              {item.is_unread && <span className="state-chip">Unread</span>}
+              {item.is_archived && <span className="state-chip archived">Archived</span>}
+            </span>
+          )}
         </span>
       </button>
 
       <div className={`card-tools ${menuPos ? 'pinned' : ''}`}>
+        <button
+          className={`iconbtn read ${!item.is_unread ? 'on' : ''}`}
+          onClick={() => onToggleRead(item)}
+          aria-label={item.is_unread ? 'Mark read' : 'Mark unread'}
+          title={item.is_unread ? 'Mark read' : 'Mark unread'}
+        >
+          <Icon name={item.is_unread ? 'check' : 'bookopen'} size={14} />
+        </button>
         <button
           className={`iconbtn star ${item.is_favorite ? 'on' : ''}`}
           onClick={() => onToggleFav(item)}
@@ -177,6 +193,12 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
             <button onClick={() => { setMenuPos(null); onOpen(item) }}><Icon name="external" size={15} /> Open</button>
             <button onClick={() => { setMenuPos(null); onDetail(item) }}><Icon name="eye" size={15} /> Details</button>
             <button onClick={() => { setMenuPos(null); onCopy(item) }}><Icon name="copy" size={15} /> Copy link</button>
+            <button onClick={() => { setMenuPos(null); onToggleRead(item) }}>
+              <Icon name={item.is_unread ? 'check' : 'bookopen'} size={15} /> {item.is_unread ? 'Mark read' : 'Mark unread'}
+            </button>
+            <button onClick={() => { setMenuPos(null); onToggleArchive(item) }}>
+              <Icon name={item.is_archived ? 'unarchive' : 'archive'} size={15} /> {item.is_archived ? 'Unarchive' : 'Archive'}
+            </button>
             <button onClick={() => { setMenuPos(null); onEdit(item) }}><Icon name="edit" size={15} /> Edit</button>
             <button
               className="danger"
@@ -206,7 +228,7 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
 }
 
 /** Full detail for one item, reusing the existing overlay/sheet pattern. */
-export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete, onToggleFav, onCopy }: {
+export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete, onToggleFav, onToggleRead, onToggleArchive, onCopy }: {
   item: Item
   onClose: () => void
   onOpen: (it: Item) => void
@@ -214,6 +236,8 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
   onEdit: (it: Item) => void
   onDelete: (it: Item) => void
   onToggleFav: (it: Item) => void
+  onToggleRead: (it: Item) => void
+  onToggleArchive: (it: Item) => void
   onCopy: (it: Item) => void
 }) {
   const sheetRef = useRef<HTMLDivElement | null>(null)
@@ -232,8 +256,26 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
           <span className="tile detail-tile"><Icon name={item.icon} size={20} /></span>
           <div className="detail-head-txt">
             <h2>{item.title}</h2>
-            <span className="detail-sub">{item.folder_name || 'Home'} · {item.type}</span>
+            <span className="detail-sub">
+              {item.folder_name || 'Home'} · {item.type} · {item.is_archived ? 'Archived' : item.is_unread ? 'Unread' : 'Read'}
+            </span>
           </div>
+          <button
+            className={`iconbtn read ${!item.is_unread ? 'on' : ''}`}
+            onClick={() => onToggleRead(item)}
+            aria-label={item.is_unread ? 'Mark read' : 'Mark unread'}
+            title={item.is_unread ? 'Mark read' : 'Mark unread'}
+          >
+            <Icon name={item.is_unread ? 'check' : 'bookopen'} size={16} />
+          </button>
+          <button
+            className={`iconbtn ${item.is_archived ? 'on' : ''}`}
+            onClick={() => onToggleArchive(item)}
+            aria-label={item.is_archived ? 'Unarchive' : 'Archive'}
+            title={item.is_archived ? 'Unarchive' : 'Archive'}
+          >
+            <Icon name={item.is_archived ? 'unarchive' : 'archive'} size={16} />
+          </button>
           <button
             className={`iconbtn star ${item.is_favorite ? 'on' : ''}`}
             onClick={() => onToggleFav(item)}

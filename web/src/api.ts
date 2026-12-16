@@ -1,8 +1,8 @@
 export type ItemLink = { id: string; item_id: string; url: string; label: string | null; icon: string | null; tags: string[]; sort_order: number }
-export type Item = { id: string; folder_id: string | null; folder_name: string | null; title: string; description: string | null; icon: string; color: string; type: 'app'|'link'|'note'|'bookmark'|'service'|string; is_favorite: boolean; tags: string[]; links: ItemLink[]; created_at: string; updated_at: string }
+export type Item = { id: string; folder_id: string | null; folder_name: string | null; title: string; description: string | null; icon: string; color: string; type: 'app'|'link'|'note'|'bookmark'|'service'|string; is_favorite: boolean; is_unread: boolean; is_archived: boolean; tags: string[]; links: ItemLink[]; created_at: string; updated_at: string }
 export type Folder = { id: string; name: string; color: string | null; icon: string | null; sort_order: number; is_default: boolean; parent_id: string | null; is_pinned: boolean }
 export type Tag = { id: string; name: string; color: string | null }
-export type User = { id: string; sub: string; effective_id: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; impersonating: string | null; via: string }
+export type User = { id: string; sub: string; effective_id: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; impersonating: string | null; via: string; settings?: { mark_read_on_open: boolean } }
 export type AdminUser = { id: string; oidc_sub: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; created_at: string; last_seen_at: string | null; item_count: number; link_count: number }
 export type RecentEntry = { item: Item; link_id: string; access_count?: number }
 export type RecentGroups = { frequent: RecentEntry[]; recent: RecentEntry[]; count: number }
@@ -30,6 +30,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   me: () => req<{user: User}>('/api/me'),
+  updateMe: (body: { mark_read_on_open: boolean }) => req<{user: User}>('/api/me', { method: 'PATCH', body: JSON.stringify(body) }),
   items: (q?: string) => req<{items: Item[]; count: number}>(`/api/items${q ? '?' + q : ''}`),
   getItem: (id: string) => req<{item: Item}>(`/api/items/${id}`),
   create: (body: any) => req<{item: Item}>('/api/items', { method: 'POST', body: JSON.stringify(body) }),
@@ -46,7 +47,10 @@ export const api = {
   moveItems: (item_ids: string[], folder_id: string | null) => req<{ok: boolean; moved: number}>('/api/items/move', { method: 'POST', body: JSON.stringify({ item_ids, folder_id }) }),
   tags: () => req<{tags: Tag[]}>('/api/tags'),
   createTag: (name: string) => req<{tags: Tag[]; created: boolean}>('/api/tags', { method: 'POST', body: JSON.stringify({ name }) }),
-  search: (q: string, page = 1, signal?: AbortSignal) => req<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&page=${page}`, signal ? { signal } : undefined),
+  search: (q: string, page = 1, signal?: AbortSignal, opts?: { unread?: boolean; archived?: boolean }) => {
+    const extra = opts?.unread ? '&unread=true' : opts?.archived ? '&archived=true' : ''
+    return req<SearchResponse>(`/api/search?q=${encodeURIComponent(q)}&page=${page}${extra}`, signal ? { signal } : undefined)
+  },
   linkTitle: (url: string, signal?: AbortSignal) => req<{ title: string | null }>(`/api/link-title?url=${encodeURIComponent(url)}`, signal ? { signal } : undefined),
   suggest: (kind: string, q: string, signal?: AbortSignal) => req<{suggestions: string[]}>(`/api/autocomplete?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`, signal ? { signal } : undefined),
   recent: () => req<RecentGroups>('/api/recent'),

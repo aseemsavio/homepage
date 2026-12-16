@@ -1325,3 +1325,35 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
   .folder-tools { opacity: 1; }
 }
 .folder-pager { justify-content: flex-end; margin: 0 0 8px; }
+
+/* ---------- read-later state ---------- */
+.card.unread .card-title::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--green); margin-right: 6px; vertical-align: middle;
+}
+.card.archived { opacity: 0.68; }
+.card.archived:hover { opacity: 1; }
+.card-state { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+.state-chip {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 2px 7px; border-radius: var(--pill); background: var(--green-soft); color: var(--green-text);
+}
+.state-chip.archived { background: var(--surface); color: var(--ink-3); }
+.iconbtn.read.on, .card-tools .read.on, .result-actions .read.on { color: var(--green); }
+.lib-state { width: auto; height: 34px; padding: 0 10px; font-size: 12px; border-radius: var(--pill); }
+.archive-tab { gap: 6px; }
+.archive-tab.on { background: var(--ink); color: var(--bg); }
+.search-headmeta { display: inline-flex; align-items: center; gap: 10px; }
+.search-filter-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 10px; border-radius: var(--pill);
+  background: var(--surface); color: var(--ink-2);
+  font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  transition: background 0.16s, color 0.16s;
+}
+.search-filter-btn:hover { background: var(--surface-2); color: var(--ink); }
+.search-filter-btn.on { background: var(--green); color: var(--green-ink); }
+@media (max-width: 720px) {
+  .card-hit { padding-right: 100px; }
+  .lib-state { flex: 1; min-width: 120px; }
+}
