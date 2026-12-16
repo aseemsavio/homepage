@@ -10,12 +10,26 @@ use std::time::Duration;
 
 const MAX_HTML: usize = 512 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
+const MAX_FAVICON: usize = 256 * 1024;
 const MAX_REDIRECTS: usize = 3;
 
 pub struct Preview {
     pub image_url: String,
     pub content_type: String,
     pub bytes: Vec<u8>,
+}
+
+pub struct ImageData {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+pub struct PageMetadata {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub site_name: Option<String>,
+    pub preview: Option<Preview>,
+    pub favicon: Option<ImageData>,
 }
 
 /// True for addresses a server must not fetch on a user's behalf.
@@ -344,6 +358,159 @@ pub fn find_page_title(html: &str) -> Option<String> {
     find_meta_title(html).or_else(|| find_html_title(html))
 }
 
+fn clean_meta_text(raw: &str, max_chars: usize) -> Option<String> {
+    let decoded = decode_html_entities(raw);
+    let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.chars().take(max_chars).collect::<String>())
+}
+
+fn find_meta_content(html: &str, keys: &[&str]) -> Option<String> {
+    let mut idx = 0usize;
+    while let Some(rel) = find_ci(&html[idx..], "<meta") {
+        let start = idx + rel;
+        let end = match find_ci(&html[start..], ">") {
+            Some(e) => (start + e).min(html.len()),
+            None => html.len(),
+        };
+        if start >= html.len() || end > html.len() {
+            break;
+        }
+        let tag = &html[start..end];
+        let attrs = parse_attrs(tag);
+        let key = attrs
+            .iter()
+            .find(|(k, _)| k == "property" || k == "name")
+            .map(|(_, v)| v.trim().to_lowercase());
+        if let Some(k) = key {
+            if keys.iter().any(|want| *want == k) {
+                if let Some((_, v)) = attrs.iter().find(|(a, _)| a == "content") {
+                    if let Some(cleaned) = clean_meta_text(v, 1000) {
+                        return Some(cleaned);
+                    }
+                }
+            }
+        }
+        idx = end.max(start + 1);
+    }
+    None
+}
+
+fn find_favicon_href(html: &str) -> Option<String> {
+    let mut idx = 0usize;
+    while let Some(rel) = find_ci(&html[idx..], "<link") {
+        let start = idx + rel;
+        let end = match find_ci(&html[start..], ">") {
+            Some(e) => (start + e).min(html.len()),
+            None => html.len(),
+        };
+        if start >= html.len() || end > html.len() {
+            break;
+        }
+        let tag = &html[start..end];
+        let attrs = parse_attrs(tag);
+        let is_icon = attrs
+            .iter()
+            .find(|(k, _)| k == "rel")
+            .map(|(_, v)| {
+                v.to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|t| t == "icon" || t == "shortcut" || t == "apple-touch-icon")
+            })
+            .unwrap_or(false);
+        if is_icon {
+            if let Some((_, href)) = attrs.iter().find(|(k, _)| k == "href") {
+                let href = decode_html_entities(href.trim());
+                if !href.is_empty() && !href.starts_with("data:") {
+                    return Some(href);
+                }
+            }
+        }
+        idx = end.max(start + 1);
+    }
+    None
+}
+
+fn favicon_type_ok(content_type: &str) -> bool {
+    let ct = content_type.to_ascii_lowercase();
+    [
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
+        "image/ico",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+    ]
+    .iter()
+    .any(|t| ct.starts_with(t))
+}
+
+/// Fetch page metadata for background enrichment: title, description, site
+/// name, OpenGraph preview image and favicon. Uses the same guarded fetch path
+/// as previews; optional sub-fetches (image/favicon) degrade to None instead
+/// of failing the whole metadata result.
+pub async fn fetch_metadata(
+    page_url: &str,
+    allow_private: bool,
+) -> Result<PageMetadata, &'static str> {
+    let url = url::Url::parse(page_url.trim()).map_err(|_| "invalid url")?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials in url");
+    }
+    let (page_type, page) = get_capped(&url, allow_private, MAX_HTML).await?;
+    if !page_type.to_ascii_lowercase().contains("html") {
+        return Err("not html");
+    }
+    let html = String::from_utf8_lossy(&page);
+    let title = find_page_title(&html);
+    let description = find_meta_content(
+        &html,
+        &["og:description", "description", "twitter:description"],
+    );
+    let site_name = find_meta_content(&html, &["og:site_name"])
+        .map(|s| s.chars().take(200).collect::<String>());
+
+    let preview = match find_og_image(&html) {
+        Some(raw) => match url.join(raw.trim()) {
+            Ok(image_url) => match get_capped(&image_url, allow_private, MAX_IMAGE).await {
+                Ok((content_type, bytes)) if image_type_ok(&content_type) => Some(Preview {
+                    image_url: image_url.to_string(),
+                    content_type,
+                    bytes,
+                }),
+                _ => None,
+            },
+            Err(_) => None,
+        },
+        None => None,
+    };
+
+    let favicon = match find_favicon_href(&html) {
+        Some(raw) => match url.join(raw.trim()) {
+            Ok(icon_url) => match get_capped(&icon_url, allow_private, MAX_FAVICON).await {
+                Ok((content_type, bytes)) if favicon_type_ok(&content_type) => Some(ImageData {
+                    content_type,
+                    bytes,
+                }),
+                _ => None,
+            },
+            Err(_) => None,
+        },
+        None => None,
+    };
+
+    Ok(PageMetadata {
+        title,
+        description,
+        site_name,
+        preview,
+        favicon,
+    })
+}
+
 /// Fetch a page's title over the same guarded, pinned, capped path as previews.
 pub async fn fetch_page_title(page_url: &str, allow_private: bool) -> Result<String, &'static str> {
     let url = url::Url::parse(page_url.trim()).map_err(|_| "invalid url")?;
@@ -444,6 +611,27 @@ mod tests {
         assert!(!image_type_ok("image/svg+xml"));
         assert!(image_type_ok("image/png; charset=binary"));
         assert!(!image_type_ok("text/html"));
+    }
+
+    #[test]
+    fn meta_description_site_name_and_favicon_extraction() {
+        let html = r#"
+            <html><head>
+            <meta property="og:site_name" content="Example &amp; Co">
+            <meta name="description" content="  A   plain description &amp; more ">
+            <link rel="shortcut icon" href="/favicon.ico">
+            </head></html>"#;
+        assert_eq!(
+            find_meta_content(html, &["og:description", "description"]).as_deref(),
+            Some("A plain description & more")
+        );
+        assert_eq!(
+            find_meta_content(html, &["og:site_name"]).as_deref(),
+            Some("Example & Co")
+        );
+        assert_eq!(find_favicon_href(html).as_deref(), Some("/favicon.ico"));
+        assert!(!favicon_type_ok("image/svg+xml"));
+        assert!(favicon_type_ok("image/x-icon"));
     }
 
     #[test]

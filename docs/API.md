@@ -33,6 +33,14 @@ GET    /api/link-title?url=                      # best-effort page title for th
 GET    /api/autocomplete?kind=tag|folder|title|url&q=
 POST   /api/items/{id}/links/{link_id}/preview   # fetch + cache the OpenGraph thumbnail (hover on a card, desktop)
 GET    /api/items/{id}/links/{link_id}/preview   # cached thumbnail bytes, served by linq (404 when none)
+GET    /api/items/{id}/links/{link_id}/favicon   # cached favicon bytes from background metadata fetch
+POST   /api/imports?filename=name.csv            # upload raw file bytes; staged for duplicate review (larger body limit)
+GET    /api/imports/current                      # active import, or the most recent one
+GET    /api/imports/{id}?page=&page_size=&filter=all|duplicates|errors
+POST   /api/imports/{id}/commit                  {default_duplicate_action, decisions?: [{row_id, action}]}
+DELETE /api/imports/{id}                         # cancel an import that is awaiting review
+GET    /api/export/netscape?include_archived=true|false
+GET    /api/export/archive?include_archived=true|false
 GET    /api/stats
 GET    /api/healthz
 ```
@@ -103,6 +111,83 @@ foreign folders return 404.
 Discovery: `/.well-known/oauth-protected-resource` (advertises the bridge as authorization server),
 `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`.
 Bridge registration/consent/token flow: see [AUTH.md](AUTH.md).
+
+### Import
+
+All import routes are owner-scoped and authenticated like the rest of `/api`.
+Uploads accept raw file bytes (not multipart) with an optional `filename`
+query parameter. The format is detected from the content, not the filename.
+
+Supported formats and mappings (ZIP containers such as Pocket's split CSV
+download or Safari's zipped export are rejected with a hint to unzip and
+upload the HTML or CSV inside):
+
+| Format | Detection | Preserved fields |
+|---|---|---|
+| Netscape HTML (`netscape_html`) | `<!DOCTYPE NETSCAPE-Bookmark-file-1>` / bookmark HTML | Nested folder tree from `H3`/`DL`, `A` titles, `HREF`, `ADD_DATE`, `LAST_MODIFIED`, `TAGS`, `TOREAD` and `DD` descriptions. Embedded `ICON` data URIs are ignored without loading them into memory. Covers Safari, Chrome, Firefox, Pinboard HTML and Raindrop HTML exports. |
+| Pocket CSV (`pocket_csv`) | `url` plus `time_added`, `status` or `tags` | Header read by column name, both 5-column and legacy 6-column `cursor` shapes. `tags` split on `|` (or comma when no pipe), `time_added` Unix seconds, `status=unread` sets unread, `status=archive` sets archived. |
+| Raindrop CSV (`raindrop_csv`) | `url` plus `excerpt`, `cover`, `highlights`, `folder`, `created` or `favorite` | `title`, `tags` (comma separated), `folder` path split on `/` (`Unsorted` means Home), `created` ISO 8601, `favorite` boolean, `note` and `excerpt` combined into the item description when both exist. |
+| Pinboard JSON (`pinboard_json`) | top-level JSON array | `href` (scheme defaulted like all linq URLs), `description` as title (boolean `false` becomes empty), `extended` as description, whitespace-separated `tags`, ISO `time`, `toread=yes` sets unread. |
+| linq JSON archive (`linq_json`) | object with `format: "linq-archive"` and `version: 1` | Folders (resolved by tree path), item metadata, multiple links, labels, tags, favorites, unread/read/archive/reading-list state and source timestamps. |
+
+Imports are staged in `import_rows`; no items, folders or tags are written
+during upload. Upload returns `201 {"import": {...}}` with totals and duplicate
+classification. Rows with invalid or unsupported URLs are stored as visible row
+errors and do not abort the rest of the file.
+
+Duplicate detection compares both the exact stored URL and a canonical URL key
+(scheme/host case, default port, fragment and trailing slash) against existing
+links, and also flags copies within the same file (`exact`, `normalized`,
+`within_file`). `POST /api/imports/{id}/commit` accepts a
+`default_duplicate_action` and optional per-row `decisions`; actions are:
+
+- `skip`: leave the existing item untouched (default)
+- `replace`: overwrite item metadata, flags, tags and the matched link from the row
+- `merge`: keep the existing title and read state, union tags, combine non-empty descriptions, add missing links and OR favorites
+- `import_anyway`: create a new item even though a duplicate exists
+
+The commit returns `202` with status `processing` and runs in the durable
+background job queue. Poll `GET /api/imports/{id}` until `completed` or
+`failed`. Folders are created top-down and reused by path, so re-importing the
+same file with duplicates skipped does not create duplicate folders or items.
+Per-row results (`imported`, `skipped`, `replaced`, `merged`, `error`) and
+error messages are available via `GET /api/imports/{id}` (filter
+`all`, `duplicates` or `errors`; `page_size` defaults to 50, max 200).
+
+Limits: upload size defaults to 25 MiB (`IMPORT_MAX_FILE_BYTES`), row count to
+20,000 (`IMPORT_MAX_ITEMS`), and one active import per user (database unique
+constraint, `409 import_in_progress`). Uploads are limited per user per rolling
+hour (`IMPORT_RATE_LIMIT_PER_HOUR`, default 20, `429 rate_limited`). Failed or
+cancelled uploads do not hold the active slot. Completed/cancelled/failed
+imports older than 7 days are cleaned up opportunistically.
+
+After commit, each imported link gets a durable `metadata_fetch` job. The
+worker fetches title, description, site name, OpenGraph preview and favicon
+with the same SSRF-guarded, pinned, size-capped path as previews, paces fetches
+(`METADATA_FETCH_INTERVAL_MS`, default 250ms), and retries transient failures
+with backoff (up to 4 attempts). It only fills a title that still looks like
+the URL/host fallback and only fills an empty description, so user data is not
+overwritten. Favicon bytes are served by
+`GET /api/items/{id}/links/{link_id}/favicon`; images are never hot-linked.
+
+### Export
+
+`GET /api/export/netscape` streams Netscape bookmark HTML; it includes the
+folder tree, one entry per item link, titles, tags, descriptions, dates and
+unread `TOREAD` state. Items in the default Home folder are written at the top
+level so importing the file back into linq lands in Home.
+
+`GET /api/export/archive` streams a linq JSON archive:
+`{format: "linq-archive", version: 1, exported_at, include_archived, folders:
+[...], items: [...]}`. Folders include ids, names, parent ids, ordering, pin and
+default flags, colors, icons and timestamps. Items include title, description,
+icon, color, type, folder id/path, favorite, unread, archived and reading-list
+flags, item tags, all links (url, label, icon, link tags, sort order and link
+timestamps) and created/updated timestamps. Tokens, sessions, passwords and
+other users' data are never included. Both exports accept
+`include_archived=false` to omit archived items (default includes them) and are
+streamed from Postgres in chunks without loading the library into memory; they
+are not subject to the 30 second JSON API timeout.
 
 ### Hosted clients and pre-registered clients
 

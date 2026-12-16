@@ -46,6 +46,23 @@ navigation.
 
 ![Item detail, dark](docs/assets/detail-dark.png)
 
+## Import and export
+
+Settings has a guided import flow for Netscape HTML (Safari, Chrome, Firefox,
+Raindrop and Pinboard HTML exports), Pocket CSV, Raindrop CSV, Pinboard JSON
+and linq JSON archives. Files are parsed and checked for exact, normalized and
+within-file URL duplicates before anything is written. Review the preview and
+choose Skip, Replace, Merge or Import anyway per row or as a default. Imports
+run as durable Postgres-backed background jobs with per-user limits, per-row
+error reporting, folder reuse and paced background metadata enrichment
+(title, description, favicon, preview) with retry and SSRF protection.
+
+Settings can also export bookmarks as Netscape HTML or a full linq JSON
+archive. Exports stream from Postgres per user, include folders, links, tags,
+descriptions, read/archive state and timestamps, and optional archived items.
+See [docs/API.md](docs/API.md) and [docs/PRODUCTION.md](docs/PRODUCTION.md)
+for formats, limits and backup/restore steps.
+
 ## AI agents and MCP
 
 linq exposes a Streamable HTTP MCP server at `/mcp`. Agents work against the

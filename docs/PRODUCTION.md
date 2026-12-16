@@ -92,6 +92,28 @@ Schema changes are versioned sqlx migrations in `migrations/`
 (forward-only, idempotent, applied at startup). Existing volumes from the
 pre-migration schema upgrade in place; back up before major upgrades anyway.
 
+### Archive file export and restore
+
+Users can also download their own library from **Settings -> Export** (or via
+the API), as `linq-bookmarks.html` (Netscape format for browsers/other bookmark
+tools) or `linq-archive.json` (complete item data: folders, links, labels,
+tags, read/archive/reading-list state, favorites and timestamps). Archived
+items are included by default; uncheck **Include archived items** or pass
+`include_archived=false` to omit them. Exports are streamed, so large
+libraries do not time out or spike memory, and they are scoped to the
+authenticated user. They contain no tokens, sessions, passwords or other
+users' data.
+
+To restore a linq JSON archive into the same or another linq account:
+**Settings -> Import -> Choose file**, upload the `.json` archive, review
+duplicates (choose Skip, Replace, Merge or Import anyway), and start the
+import. Folders are recreated by path and items are re-linked to the current
+account. The archive is a portable per-user backup, not a replacement for
+Postgres disaster recovery: it does not include OAuth clients, sessions or
+other server-side data. Keep both a database dump and an occasional archive
+download. Archive files contain your bookmark data in plain text, so store
+them with the same care as a database dump.
+
 ## 5. Metrics scraping
 
 `GET /metrics` (Prometheus text). Per-request series use the matched route,

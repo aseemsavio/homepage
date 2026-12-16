@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
+import fs from 'node:fs';
 
 const BASE = process.env.BASE_URL || 'http://localhost:3001';
 const stamp = Date.now();
@@ -211,6 +212,162 @@ test('delete removes an item', async ({ page }) => {
   }, { timeout: 10000 }).toBe(404);
 });
 
+test('settings import preview, commit and export actions', async ({ page, request }) => {
+  const s = Date.now();
+  const tag = `e2eimp${s}`;
+  const title = `E2E Import ${s}`;
+  await page.goto('/');
+  await page.getByLabel('Account').click();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await expect(page.locator('.dropzone')).toBeVisible();
+  const csv = `title,url,time_added,tags,status\n"${title}",https://e2e-${s}.example.com/app,1700000000,${tag},unread\n`;
+  await page.locator('#import-file').setInputFiles({
+    name: 'pocket.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(csv),
+  });
+  await expect(page.locator('.import-summary')).toContainText('pocket.csv');
+  await expect(page.locator('.import-summary')).toContainText('1 rows');
+  await expect(page.getByLabel('Default duplicate action')).toBeVisible();
+  await expect(page.getByRole('link', { name: /Bookmarks HTML/ })).toHaveAttribute('href', /\/api\/export\/netscape\?include_archived=true/);
+  await expect(page.getByRole('link', { name: /JSON archive/ })).toHaveAttribute('href', /\/api\/export\/archive\?include_archived=true/);
+  await page.getByLabel('Default duplicate action').selectOption('skip');
+  await page.getByRole('button', { name: 'Start import' }).click();
+  await expect(page.locator('.import-summary')).toContainText('completed', { timeout: 15000 });
+  await expect(page.locator('.import-result')).toContainText('1 imported');
+  const items = await (await request.get(BASE + '/api/items')).json();
+  expect(items.items.some((i: any) => i.title === title && i.tags.includes(tag))).toBeTruthy();
+});
+
+test('settings imports all formats through the drop zone and exports from the UI', async ({ page, request }) => {
+  const s = Date.now();
+  const tag = `uiall${s}`;
+  await page.goto('/');
+  await page.getByLabel('Account').click();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+
+  async function dropFile(filename: string, mime: string, content: string, formatLabel: string) {
+    const dt = await page.evaluateHandle(({ filename, mime, content }) => {
+      const data = new DataTransfer();
+      data.items.add(new File([content], filename, { type: mime }));
+      return data;
+    }, { filename, mime, content });
+    await page.locator('.dropzone').dispatchEvent('drop', { dataTransfer: dt });
+    await expect(page.locator('.import-summary')).toContainText(filename);
+    await expect(page.locator('.import-summary')).toContainText(formatLabel);
+    await page.getByRole('button', { name: 'Start import' }).click();
+    await expect(page.locator('.import-summary')).toContainText('completed', { timeout: 15000 });
+    await expect(page.locator('.import-result')).toContainText('1 imported');
+    await page.getByRole('button', { name: 'Import another' }).click();
+    await expect(page.locator('.dropzone')).toBeVisible();
+  }
+
+  // Netscape HTML
+  const htmlFolder = `UIHTML-${s}`;
+  const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+<DT><H3>${htmlFolder}</H3><DL><p>
+<DT><A HREF="https://ui-html-${s}.example.com/page" ADD_DATE="1700000000" TAGS="${tag},html">UI HTML ${s}</A>
+<DD>HTML description ${tag}
+</DL><p>
+</DL><p>`;
+  await dropFile('bookmarks.html', 'text/html', html, 'Netscape HTML');
+
+  // Pocket CSV (reset summary check after import another)
+  await dropFile('pocket.csv', 'text/csv', `title,url,time_added,tags,status\n"UI Pocket ${s}",https://ui-pocket-${s}.example.com/read,1700000000,${tag},unread\n`, 'Pocket CSV');
+
+  // Raindrop CSV
+  await dropFile('raindrop.csv', 'text/csv', `id,title,note,excerpt,url,folder,tags,created,cover,highlights,favorite\n1,UI Raindrop ${s},"raindrop note ${tag}",excerpt,https://ui-rain-${s}.example.com/x,UIRain-${s} / Sub,"${tag}, rain",2024-01-02T03:04:05Z,,,true\n`, 'Raindrop CSV');
+
+  // Pinboard JSON
+  await dropFile('pinboard.json', 'application/json', JSON.stringify([{
+    href: `https://ui-pin-${s}.example.com/a`, description: `UI Pinboard ${s}`, extended: `pin note ${tag}`,
+    time: '2024-03-01T12:30:00Z', shared: 'no', toread: 'yes', tags: `${tag} pin`,
+  }]), 'Pinboard JSON');
+
+  // linq JSON archive
+  const archive = {
+    format: 'linq-archive', version: 1,
+    folders: [
+      { id: 'f1', name: `UIArchive-${s}`, parent_id: null },
+      { id: 'f2', name: 'Sub', parent_id: 'f1' },
+    ],
+    items: [{
+      title: `UI Archive ${s}`, description: `archive note ${tag}`, folder_id: 'f2',
+      tags: [tag, 'archive'], is_favorite: true, is_unread: true, is_archived: false, is_reading_list: false,
+      links: [{ url: `https://ui-archive-${s}.example.com/a`, label: 'primary', tags: [] }],
+      created_at: '2024-04-01T00:00:00Z', updated_at: '2024-04-01T00:00:00Z',
+    }],
+  };
+  await dropFile('linq-archive.json', 'application/json', JSON.stringify(archive), 'linq archive');
+
+  // Verify all imported items and preserved fields through the API.
+  const items = (await (await request.get(BASE + '/api/items')).json()).items;
+  const findItem = (urlPart: string) => items.find((i: any) => i.links.some((l: any) => l.url.includes(urlPart)));
+  expect(findItem(`ui-html-${s}.example.com`)).toMatchObject({
+    title: `UI HTML ${s}`, folder_name: htmlFolder, description: `HTML description ${tag}`,
+  });
+  expect(findItem(`ui-html-${s}.example.com`).tags).toEqual(expect.arrayContaining([tag, 'html']));
+  expect(findItem(`ui-pocket-${s}.example.com`)).toMatchObject({ title: `UI Pocket ${s}`, is_unread: true });
+  expect(findItem(`ui-pocket-${s}.example.com`).tags).toContain(tag);
+  expect(findItem(`ui-rain-${s}.example.com`)).toMatchObject({ title: `UI Raindrop ${s}`, folder_name: 'Sub', is_favorite: true });
+  expect(findItem(`ui-rain-${s}.example.com`).description).toContain(`raindrop note ${tag}`);
+  expect(findItem(`ui-pin-${s}.example.com`)).toMatchObject({ title: `UI Pinboard ${s}`, is_unread: true, description: `pin note ${tag}` });
+  expect(findItem(`ui-pin-${s}.example.com`).tags).toEqual(expect.arrayContaining([tag, 'pin']));
+  expect(findItem(`ui-archive-${s}.example.com`)).toMatchObject({ title: `UI Archive ${s}`, is_favorite: true, is_unread: true, description: `archive note ${tag}` });
+  expect(findItem(`ui-archive-${s}.example.com`).tags).toEqual(expect.arrayContaining([tag, 'archive']));
+
+  // Export controls and actual downloaded file contents.
+  const archivedSwitch = page.getByRole('switch', { name: 'Include archived' });
+  await expect(archivedSwitch).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('link', { name: /Bookmarks HTML/ })).toHaveAttribute('href', /include_archived=true/);
+  await archivedSwitch.click();
+  await expect(archivedSwitch).toHaveAttribute('aria-checked', 'false');
+  await expect(page.getByRole('link', { name: /JSON archive/ })).toHaveAttribute('href', /include_archived=false/);
+  await archivedSwitch.click();
+  await expect(archivedSwitch).toHaveAttribute('aria-checked', 'true');
+
+  const [htmlDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: /Bookmarks HTML/ }).click(),
+  ]);
+  expect(htmlDownload.suggestedFilename()).toBe('linq-bookmarks.html');
+  const exportedHtml = fs.readFileSync(await htmlDownload.path(), 'utf8');
+  expect(exportedHtml).toContain('<!DOCTYPE NETSCAPE-Bookmark-file-1>');
+  for (const part of [
+    htmlFolder, `https://ui-html-${s}.example.com/page`, `UI Pocket ${s}`, `https://ui-pocket-${s}.example.com/read`,
+    `https://ui-rain-${s}.example.com/x`, `UI Pinboard ${s}`, `https://ui-pin-${s}.example.com/a`,
+    `UI Archive ${s}`, `https://ui-archive-${s}.example.com/a`,
+  ]) {
+    expect(exportedHtml).toContain(part);
+  }
+
+  const [jsonDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: /JSON archive/ }).click(),
+  ]);
+  expect(jsonDownload.suggestedFilename()).toBe('linq-archive.json');
+  const exportedArchive = JSON.parse(fs.readFileSync(await jsonDownload.path(), 'utf8'));
+  expect(exportedArchive.format).toBe('linq-archive');
+  expect(exportedArchive.version).toBe(1);
+  const exportedUrls = exportedArchive.items.flatMap((i: any) => i.links.map((l: any) => l.url));
+  for (const url of [
+    `https://ui-html-${s}.example.com/page`, `https://ui-pocket-${s}.example.com/read`,
+    `https://ui-rain-${s}.example.com/x`, `https://ui-pin-${s}.example.com/a`,
+    `https://ui-archive-${s}.example.com/a`,
+  ]) {
+    expect(exportedUrls).toContain(url);
+  }
+  expect(exportedArchive.folders.some((f: any) => f.name === htmlFolder)).toBeTruthy();
+  const exportedArchiveItem = exportedArchive.items.find((i: any) => i.links.some((l: any) => l.url.includes(`ui-archive-${s}.example.com`)));
+  expect(exportedArchiveItem).toMatchObject({
+    title: `UI Archive ${s}`, is_favorite: true, is_unread: true, description: `archive note ${tag}`, folder_path: `UIArchive-${s}/Sub`,
+  });
+  expect(exportedArchiveItem.tags).toEqual(expect.arrayContaining([tag, 'archive']));
+});
+
 test('nested folders: path create, rename, pin and delete guard', async ({ page, request }) => {
   const fs = Date.now();
   const root = `Nested UI ${fs}`;
@@ -352,9 +509,10 @@ test('read-later: unread state, saved reading list, archive view, menus and shee
   await page.getByRole('button', { name: 'Remove from reading list', exact: true }).click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_reading_list).toBe(false);
   await expect(page.locator('.card').filter({ hasText: title })).toHaveCount(0);
-  // Account setting toggle is exposed.
+  // Reading setting lives on the Settings page.
   await page.getByLabel('Account').click();
-  const toggle = page.getByRole('button', { name: /Mark read on open/ });
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const toggle = page.getByRole('switch', { name: 'Mark read on open' });
   await expect(toggle).toBeVisible();
   await toggle.click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/me`)).json()).user.settings.mark_read_on_open).toBe(true);

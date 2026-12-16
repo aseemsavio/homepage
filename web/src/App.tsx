@@ -5,6 +5,7 @@ import { AddWizard, EditSheet } from './components'
 import { SearchStage } from './Search'
 import { Library } from './Library'
 import { Admin } from './Admin'
+import { Settings } from './Settings'
 
 function useTheme() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -98,6 +99,10 @@ export default function App() {
     await Promise.all([loadItems(), loadRecent()])
   }, [loadItems, loadRecent])
 
+  const reloadAll = useCallback(async () => {
+    await Promise.all([loadItems(), loadFolders(), loadRecent()])
+  }, [loadItems, loadFolders, loadRecent])
+
   useEffect(() => {
     (async () => {
       let signedIn = false
@@ -117,7 +122,7 @@ export default function App() {
   }, [loadRecent, loadItems, loadFolders])
 
   useEffect(() => {
-    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'linq'
+    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/settings') ? 'Settings' : path.startsWith('/library') ? 'Library' : 'linq'
   }, [path])
 
   useEffect(() => {
@@ -291,6 +296,7 @@ export default function App() {
 
   const onLibrary = path.startsWith('/library')
   const onAdmin = path.startsWith('/admin')
+  const onSettings = path.startsWith('/settings')
 
   return (
     <div>
@@ -316,7 +322,7 @@ export default function App() {
         <button className="iconbtn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Theme">
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
         </button>
-        {!onAdmin && (
+        {!onAdmin && !onSettings && (
           <button className="btn primary labeled" onClick={() => { setAddUrl(''); setAddOpen(true) }}>
             <Icon name="plus" size={15} />
             <span className="txt">Add</span>
@@ -339,8 +345,8 @@ export default function App() {
                     <Icon name="users" size={15} /> Users
                   </button>
                 )}
-                <button onClick={toggleReadOnOpen} aria-pressed={!!user.settings?.mark_read_on_open}>
-                  <Icon name={user.settings?.mark_read_on_open ? 'check' : 'bookopen'} size={15} /> Mark read on open
+                <button onClick={() => { setMenu(false); go('/settings') }}>
+                  <Icon name="settings" size={15} /> Settings
                 </button>
                 <button onClick={() => { window.location.href = '/auth/logout' }}>
                   <Icon name="logout" size={15} /> Sign out
@@ -374,6 +380,13 @@ export default function App() {
 
       {onAdmin && user.is_admin ? (
         <Admin user={user} onImpersonate={impersonate} />
+      ) : onSettings ? (
+        <Settings
+          markReadOnOpen={!!user.settings?.mark_read_on_open}
+          onToggleReadOnOpen={toggleReadOnOpen}
+          onLibraryChanged={reloadAll}
+          onToast={flash}
+        />
       ) : onLibrary ? (
         <Library
           items={items}
@@ -412,7 +425,7 @@ export default function App() {
         />
       )}
 
-      {!searchOpen && !onAdmin && (
+      {!searchOpen && !onAdmin && !onSettings && (
         <button className="fab" onClick={() => { setAddUrl(''); setAddOpen(true) }} aria-label="Add">
           <Icon name="plus" size={20} />
         </button>

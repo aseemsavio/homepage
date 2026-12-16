@@ -2,7 +2,11 @@ mod api;
 mod auth;
 mod config;
 mod db;
+mod export;
 mod folders;
+mod import_parse;
+mod imports;
+mod jobs;
 mod mcp;
 mod metrics;
 mod models;
@@ -2194,7 +2198,8 @@ async fn main() {
         }
     };
     let state = AppState::new(pool, config);
-    let app = Router::new()
+    let import_body_limit = state.config.import_max_file_bytes;
+    let main_routes = Router::new()
         .route("/healthz", get(|| async { (StatusCode::OK, "ok") }))
         .route("/readyz", get(h_readyz))
         .route("/metrics", get(h_metrics))
@@ -2224,6 +2229,10 @@ async fn main() {
             "/api/items/{id}/links/{link_id}/preview",
             get(api::h_link_preview_image).post(api::h_link_preview_fetch),
         )
+        .route(
+            "/api/items/{id}/links/{link_id}/favicon",
+            get(imports::h_link_favicon),
+        )
         .route("/api/folders", get(api::h_list_folders).post(api::h_create_folder))
         .route("/api/folders/reorder", post(api::h_reorder_folders))
         .route(
@@ -2241,15 +2250,49 @@ async fn main() {
         .route("/mcp", post(mcp::handle_mcp).get(|| async { (StatusCode::OK, Json(serde_json::json!({"name":"linq-mcp","version": metrics::version(),"protocol":"streamable-http","tools":["list_items","search_items","get_item","create_item","quick_create","update_item","delete_item","add_link","list_folders","create_folder","update_folder","reorder_folders","move_items","list_reading_list","add_to_reading_list","remove_from_reading_list","list_tags","get_stats"]}))) }))
         .route("/", get(h_static))
         .route("/{*path}", get(h_static))
-        .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+        .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024))
+        .layer(TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            std::time::Duration::from_secs(30),
+        ));
+
+    // Import uploads and commits use their own body limit and a longer timeout;
+    // exports stream and must not be cut off by the 30s JSON request timeout.
+    let import_routes = Router::new()
+        .route("/api/imports", post(imports::h_import_upload))
+        .route("/api/imports/current", get(imports::h_import_current))
+        .route(
+            "/api/imports/{id}",
+            get(imports::h_import_get).delete(imports::h_import_cancel),
+        )
+        .route("/api/imports/{id}/commit", post(imports::h_import_commit))
+        .layer(axum::extract::DefaultBodyLimit::max(import_body_limit))
+        .layer(TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            std::time::Duration::from_secs(120),
+        ));
+
+    let export_routes = Router::new()
+        .route("/api/export/netscape", get(export::h_export_netscape))
+        .route("/api/export/archive", get(export::h_export_archive));
+
+    let app = main_routes
+        .merge(import_routes)
+        .merge(export_routes)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
         // The library payload is JSON and dominated by repeated field names, so
         // gzip takes /api/items from ~780 KB to tens of KB on the wire.
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
-        .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024))
-        .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::REQUEST_TIMEOUT, std::time::Duration::from_secs(30)))
-        .layer(middleware::from_fn_with_state(state.clone(), observability_middleware))
-        .with_state(state);
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            observability_middleware,
+        ))
+        .with_state(state.clone());
+    jobs::spawn_workers(state);
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) => {

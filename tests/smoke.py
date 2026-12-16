@@ -17,6 +17,7 @@ import http.cookiejar
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -301,6 +302,153 @@ def main():
     c.json("DELETE", f"/api/items/{rid}")
     if override_id:
         c.json("DELETE", f"/api/items/{override_id}")
+
+    # Import / export: formats, duplicate review, background commit, streaming exports
+    def wait_import(client, import_id, attempts=60):
+        last = {}
+        for _ in range(attempts):
+            stw, _, d = client.json("GET", f"/api/imports/{import_id}")
+            if stw != 200:
+                return d
+            last = d
+            if d.get("import", {}).get("status") in ("completed", "failed", "cancelled"):
+                return d
+            time.sleep(0.25)
+        return last
+
+    itag = uuid.uuid4().hex[:6]
+    pocket_csv = (
+        "title,url,time_added,tags,status\n"
+        f'"Read, me",https://pocket-{itag}.invalid/read,1700000000,alpha|{itag},unread\n'
+        f"Archived,https://pocket-{itag}.invalid/arch,1700000001,,archive\n"
+        f"Bad,not a url,1700000002,,unread\n"
+    ).encode()
+    st, _, up = c.json("POST", "/api/imports?filename=pocket.csv", pocket_csv, {"Content-Type": "text/csv"})
+    check("pocket import staged", st == 201 and up.get("import", {}).get("format") == "pocket_csv", json.dumps(up)[:200])
+    pi = up.get("import", {}).get("id")
+    st, _, prev = c.json("GET", f"/api/imports/{pi}")
+    check("import preview shows rows and row errors",
+          st == 200 and prev.get("import", {}).get("total_rows") == 3 and prev.get("import", {}).get("error_count") == 1 and len(prev.get("rows", [])) == 3,
+          json.dumps(prev.get("import", {}))[:200])
+    st, _, com = c.json("POST", f"/api/imports/{pi}/commit", {"default_duplicate_action": "skip"})
+    check("import commit is async", st == 202 and com.get("import", {}).get("status") == "processing", json.dumps(com)[:160])
+    done = wait_import(c, pi)
+    check("pocket import completes in background", done.get("import", {}).get("status") == "completed" and done.get("import", {}).get("imported_count") == 2, json.dumps(done.get("import", {}))[:200])
+    st, _, all_items = c.json("GET", "/api/items")
+    pock = [i for i in all_items.get("items", []) if itag in i.get("tags", [])]
+    check("pocket import keeps title tags date and unread", len(pock) == 1 and pock[0]["title"] == "Read, me" and pock[0]["is_unread"] is True and pock[0]["created_at"].startswith("2023-11-14"), json.dumps(pock[:1])[:200])
+    st, _, arch_items = c.json("GET", "/api/items?archived=true")
+    check("pocket archive status preserved", any(f"pocket-{itag}.invalid/arch" in json.dumps(i) for i in arch_items.get("items", [])))
+    st, _, errs = c.json("GET", f"/api/imports/{pi}?filter=errors")
+    check("import error row reported", st == 200 and len(errs.get("rows", [])) == 1 and errs["rows"][0].get("error"), json.dumps(errs.get("rows", []))[:160])
+
+    # Second upload detects duplicates; override one row to replace, skip the other.
+    st, _, dup = c.json("POST", "/api/imports?filename=pocket.csv", pocket_csv, {"Content-Type": "text/csv"})
+    dup_id = dup.get("import", {}).get("id")
+    check("duplicate import detected before writing", st == 201 and dup.get("import", {}).get("duplicate_count") == 2 and dup.get("import", {}).get("exact_duplicates") == 2, json.dumps(dup.get("import", {}))[:200])
+    st, _, drows = c.json("GET", f"/api/imports/{dup_id}?filter=duplicates")
+    dup_row = next((r for r in drows.get("rows", []) if r.get("title") == "Read, me"), {})
+    st, _, dupcom = c.json("POST", f"/api/imports/{dup_id}/commit", {
+        "default_duplicate_action": "skip",
+        "decisions": [{"row_id": dup_row.get("id"), "action": "replace"}],
+    })
+    dup_done = wait_import(c, dup_id)
+    check("duplicate actions replace and skip work",
+          st == 202 and dup_done.get("import", {}).get("status") == "completed" and dup_done.get("import", {}).get("replaced_count") == 1 and dup_done.get("import", {}).get("skipped_count") == 1,
+          json.dumps(dup_done.get("import", {}))[:200])
+    st, _, all_items2 = c.json("GET", "/api/items")
+    pock2 = [i for i in all_items2.get("items", []) if itag in i.get("tags", [])]
+    check("second import does not duplicate item", len(pock2) == 1, str(len(pock2)))
+
+    # Raindrop CSV, Pinboard JSON and Netscape HTML parsing through the API.
+    raindrop_csv = (
+        "id,title,note,excerpt,url,folder,tags,created,cover,highlights,favorite\n"
+        f'1,Rust,"note, here",excerpt,https://rain-{itag}.invalid/x,Design {itag} / Fonts,"rust, books",2024-01-02T03:04:05Z,,,true\n'
+    ).encode()
+    st, _, rup = c.json("POST", "/api/imports?filename=rain.csv", raindrop_csv, {"Content-Type": "text/csv"})
+    ri = rup.get("import", {}).get("id")
+    c.json("POST", f"/api/imports/{ri}/commit", {"default_duplicate_action": "skip"})
+    rdone = wait_import(c, ri)
+    st, _, ritems = c.json("GET", "/api/items")
+    ritem = next((i for i in ritems.get("items", []) if f"rain-{itag}" in json.dumps(i)), {})
+    check("raindrop import keeps folder tags note favorite",
+          rdone.get("import", {}).get("imported_count") == 1 and ritem.get("folder_name") == "Fonts" and "rust" in ritem.get("tags", []) and ritem.get("is_favorite") is True and "note, here" in (ritem.get("description") or ""),
+          json.dumps(ritem)[:220])
+
+    pinboard_json = json.dumps([{
+        "href": f"https://pin-{itag}.invalid/a", "description": f"Pin Title {itag}", "extended": "Pin notes",
+        "time": "2024-03-01T12:30:00Z", "shared": "no", "toread": "yes", "tags": "pin one"
+    }]).encode()
+    st, _, pup = c.json("POST", "/api/imports?filename=pin.json", pinboard_json, {"Content-Type": "application/json"})
+    pbin = pup.get("import", {}).get("id")
+    c.json("POST", f"/api/imports/{pbin}/commit", {"default_duplicate_action": "skip"})
+    pdone = wait_import(c, pbin)
+    st, _, pitems = c.json("GET", "/api/items?unread=true")
+    pitem = next((i for i in pitems.get("items", []) if f"pin-{itag}" in json.dumps(i)), {})
+    check("pinboard import keeps extended tags and toread",
+          pdone.get("import", {}).get("imported_count") == 1 and pitem.get("title") == f"Pin Title {itag}" and pitem.get("description") == "Pin notes" and pitem.get("is_unread") is True and "pin" in pitem.get("tags", []),
+          json.dumps(pitem)[:220])
+
+    netscape_html = f"""<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+<DT><H3>SmokeNS-{itag}</H3><DL><p>
+<DT><A HREF="https://ns-{itag}.invalid/a?x=1&amp;y=2" ADD_DATE="1700000000" TAGS="ns1,ns2">NS &amp; Title</A>
+<DD>NS description
+</DL><p>
+</DL><p>""".encode()
+    st, _, hup = c.json("POST", "/api/imports?filename=bookmarks.html", netscape_html, {"Content-Type": "text/html"})
+    hid = hup.get("import", {}).get("id")
+    c.json("POST", f"/api/imports/{hid}/commit", {"default_duplicate_action": "skip"})
+    hdone = wait_import(c, hid)
+    st, _, hitems = c.json("GET", "/api/items")
+    hitem = next((i for i in hitems.get("items", []) if f"ns-{itag}" in json.dumps(i)), {})
+    check("netscape html creates folder item link tags description",
+          hdone.get("import", {}).get("imported_count") == 1 and hitem.get("folder_name") == f"SmokeNS-{itag}" and "ns1" in hitem.get("tags", []) and hitem.get("description") == "NS description" and hitem.get("links", [{}])[0].get("url") == f"https://ns-{itag}.invalid/a?x=1&y=2",
+          json.dumps(hitem)[:220])
+
+    # Exports: streaming headers, Netscape content and JSON archive shape.
+    st, hdrs, nsv = c.req("GET", "/api/export/netscape")
+    ns = nsv.decode("utf-8", "replace")
+    check("netscape export streams attachment",
+          st == 200 and "attachment" in hdrs.get("Content-Disposition", "") and ns.startswith("<!DOCTYPE NETSCAPE-Bookmark-file-1>") and f"https://ns-{itag}.invalid/a?x=1&amp;y=2" in ns and f"SmokeNS-{itag}" in ns and "TAGS=\"ns1,ns2\"" in ns,
+          ns[:160])
+    st, hdrs, arc_bytes = c.req("GET", "/api/export/archive")
+    try:
+        arc = json.loads(arc_bytes)
+    except Exception:
+        arc = {}
+    arc_item = next((i for i in arc.get("items", []) if itag in i.get("tags", [])), {})
+    check("json archive streams full item data",
+          st == 200 and "attachment" in hdrs.get("Content-Disposition", "") and arc.get("format") == "linq-archive" and arc.get("version") == 1 and isinstance(arc.get("folders"), list) and arc_item.get("title") == "Read, me" and arc_item.get("links", [{}])[0].get("url") == f"https://pocket-{itag}.invalid/read" and arc_item.get("is_unread") is True,
+          json.dumps(arc_item)[:220])
+    check("json archive excludes other library fields", "oidc_sub" not in json.dumps(arc) and "password" not in json.dumps(arc).lower())
+
+    # A JSON archive can be uploaded back; cancel preview to free the active slot.
+    st, _, aup = c.json("POST", "/api/imports?filename=linq-archive.json", arc_bytes, {"Content-Type": "application/json"})
+    aid = aup.get("import", {}).get("id")
+    check("linq archive preview detects duplicates", st == 201 and aup.get("import", {}).get("format") == "linq_json" and aup.get("import", {}).get("duplicate_count", 0) > 0, json.dumps(aup.get("import", {}))[:200])
+    st, _, blocked = c.json("POST", "/api/imports?filename=second.json", pocket_csv, {"Content-Type": "text/csv"})
+    check("one import per user at a time", st == 409 and blocked.get("error") == "import_in_progress", json.dumps(blocked)[:160])
+    st, _, cancelled = c.json("DELETE", f"/api/imports/{aid}")
+    check("pending import can be cancelled", st == 200 and cancelled.get("ok") is True, json.dumps(cancelled)[:160])
+
+    # Restore from the JSON archive: delete the unique Pocket item, re-import
+    # the archive, skip existing duplicates; exactly the missing item returns.
+    if pock:
+        c.json("DELETE", f"/api/items/{pock[0]['id']}")
+        st, _, rup2 = c.json("POST", "/api/imports?filename=linq-archive.json", arc_bytes, {"Content-Type": "application/json"})
+        rid = rup2.get("import", {}).get("id")
+        c.json("POST", f"/api/imports/{rid}/commit", {"default_duplicate_action": "skip"})
+        rdone2 = wait_import(c, rid)
+        st, _, restored_items = c.json("GET", "/api/items")
+        restored = [i for i in restored_items.get("items", []) if itag in i.get("tags", [])]
+        check("json archive restore recreates deleted item only",
+              rdone2.get("import", {}).get("status") == "completed" and rdone2.get("import", {}).get("imported_count") == 1 and len(restored) == 1 and restored[0].get("title") == "Read, me" and restored[0].get("created_at", "").startswith("2023-11-14"),
+              json.dumps(rdone2.get("import", {}))[:220])
+
+    # Unsupported format and empty file fail cleanly.
+    st, _, badfmt = c.json("POST", "/api/imports?filename=notes.txt", b"just some notes", {"Content-Type": "text/plain"})
+    check("unsupported import format rejected", st == 400 and badfmt.get("error") == "unsupported_format", json.dumps(badfmt)[:160])
 
     # OAuth bridge: registration allowlist
     st, _, reg = c.json("POST", "/oauth/register", {"client_name": "Smoke Client", "redirect_uris": ["http://127.0.0.1:54321/callback"], "scope": "openid profile email"})
