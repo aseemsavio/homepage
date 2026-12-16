@@ -1362,3 +1362,14 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
 @media (max-width: 720px) {
   .card-hit { padding-right: 134px; }
 }
+
+/* Card actions live under the single More menu, so titles get room on all widths. */
+.card-hit { padding-right: 38px; }
+.card-tools { gap: 0; }
+.sheet-menu-backdrop { position: fixed; inset: 0; z-index: 85; }
+.menu.sheet-menu { z-index: 95; }
+@media (max-width: 720px) {
+  .card-hit { padding-right: 46px; }
+  .result-open { padding-right: 4px; }
+  .card-tools { opacity: 1; }
+}

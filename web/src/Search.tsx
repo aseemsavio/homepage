@@ -107,33 +107,6 @@ function ResultCard({ hit, index, active, onOpen, onActivate, onToggleFav, onTog
         </span>
       </button>
       <div className="result-actions">
-        <button
-          className={`iconbtn bookmark ${it.is_reading_list ? 'on' : ''}`}
-          onClick={() => onToggleReadingList(it)}
-          aria-label={it.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
-          title={it.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
-        >
-          <Icon name="bookmark" size={14} />
-        </button>
-        <button
-          className={`iconbtn read ${!it.is_unread ? 'on' : ''}`}
-          onClick={() => onToggleRead(it)}
-          aria-label={it.is_unread ? 'Mark read' : 'Mark unread'}
-          title={it.is_unread ? 'Mark read' : 'Mark unread'}
-        >
-          <Icon name={it.is_unread ? 'check' : 'bookopen'} size={14} />
-        </button>
-        <button
-          className={`iconbtn star ${it.is_favorite ? 'on' : ''}`}
-          onClick={() => onToggleFav(it)}
-          aria-label={it.is_favorite ? 'Unfavorite' : 'Favorite'}
-          title={it.is_favorite ? 'Unfavorite' : 'Favorite'}
-        >
-          <Icon name="star" size={14} />
-        </button>
-        <button className="iconbtn" onClick={() => onCopy(it)} aria-label="Copy link" title="Copy link">
-          <Icon name="copy" size={14} />
-        </button>
         <button className="iconbtn" onClick={e => onMenu(e, it)} aria-label="More actions" title="More actions">
           <Icon name="more" size={15} />
         </button>
@@ -495,8 +468,8 @@ export function SearchStage({
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>, it: Item) => {
     endPreview()
     const r = e.currentTarget.getBoundingClientRect()
-    const width = 192
-    const height = 340
+    const width = 200
+    const height = 410
     let x = Math.min(r.right - width, window.innerWidth - width - 12)
     x = Math.max(12, x)
     let y = r.bottom + 8
@@ -747,6 +720,9 @@ export function SearchStage({
             </button>
             <button onClick={() => { setMenu(null); toggleRead(menu.item) }}>
               <Icon name={menu.item.is_unread ? 'check' : 'bookopen'} size={15} /> {menu.item.is_unread ? 'Mark read' : 'Mark unread'}
+            </button>
+            <button onClick={() => { setMenu(null); toggleFav(menu.item) }}>
+              <Icon name="star" size={15} /> {menu.item.is_favorite ? 'Unfavorite' : 'Favorite'}
             </button>
             <button onClick={() => { setMenu(null); toggleArchive(menu.item) }}>
               <Icon name={menu.item.is_archived ? 'unarchive' : 'archive'} size={15} /> {menu.item.is_archived ? 'Unarchive' : 'Archive'}

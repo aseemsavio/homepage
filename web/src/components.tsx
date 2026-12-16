@@ -105,8 +105,8 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (menuPos) { setMenuPos(null); return }
     const r = e.currentTarget.getBoundingClientRect()
-    const width = 196
-    const height = 340
+    const width = 200
+    const height = 410
     let x = Math.min(r.right - width, window.innerWidth - width - 10)
     x = Math.max(10, x)
     let y = r.bottom + 6
@@ -165,29 +165,6 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
       </button>
 
       <div className={`card-tools ${menuPos ? 'pinned' : ''}`}>
-        <button
-          className={`iconbtn bookmark ${item.is_reading_list ? 'on' : ''}`}
-          onClick={() => onToggleReadingList(item)}
-          aria-label={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
-          title={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
-        >
-          <Icon name="bookmark" size={14} />
-        </button>
-        <button
-          className={`iconbtn read ${!item.is_unread ? 'on' : ''}`}
-          onClick={() => onToggleRead(item)}
-          aria-label={item.is_unread ? 'Mark read' : 'Mark unread'}
-          title={item.is_unread ? 'Mark read' : 'Mark unread'}
-        >
-          <Icon name={item.is_unread ? 'check' : 'bookopen'} size={14} />
-        </button>
-        <button
-          className={`iconbtn star ${item.is_favorite ? 'on' : ''}`}
-          onClick={() => onToggleFav(item)}
-          aria-label={item.is_favorite ? 'Unfavorite' : 'Favorite'}
-        >
-          <Icon name="star" size={14} />
-        </button>
         <button className="iconbtn" onClick={openMenu} aria-label="More">
           <Icon name="more" size={15} />
         </button>
@@ -208,6 +185,9 @@ export function ItemCard({ item, onOpen, onDetail, onEdit, onDelete, onToggleFav
             </button>
             <button onClick={() => { setMenuPos(null); onToggleRead(item) }}>
               <Icon name={item.is_unread ? 'check' : 'bookopen'} size={15} /> {item.is_unread ? 'Mark read' : 'Mark unread'}
+            </button>
+            <button onClick={() => { setMenuPos(null); onToggleFav(item) }}>
+              <Icon name="star" size={15} /> {item.is_favorite ? 'Unfavorite' : 'Favorite'}
             </button>
             <button onClick={() => { setMenuPos(null); onToggleArchive(item) }}>
               <Icon name={item.is_archived ? 'unarchive' : 'archive'} size={15} /> {item.is_archived ? 'Unarchive' : 'Archive'}
@@ -256,6 +236,7 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
 }) {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const [askDelete, setAskDelete] = useState(false)
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
   useEffect(() => { sheetRef.current?.focus() }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -276,42 +257,21 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
             </span>
           </div>
           <button
-            className={`iconbtn ${item.is_reading_list ? 'on' : ''}`}
-            onClick={() => onToggleReadingList(item)}
-            aria-label={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
-            title={item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
+            className="iconbtn"
+            aria-label="More actions"
+            onClick={e => {
+              if (menuPos) { setMenuPos(null); return }
+              const r = e.currentTarget.getBoundingClientRect()
+              const width = 204
+              const height = 340
+              let x = Math.min(r.right - width, window.innerWidth - width - 10)
+              x = Math.max(10, x)
+              let y = r.bottom + 6
+              if (y + height > window.innerHeight - 10) y = Math.max(10, r.top - height - 6)
+              setMenuPos({ x, y })
+            }}
           >
-            <Icon name="bookmark" size={16} />
-          </button>
-          <button
-            className={`iconbtn read ${!item.is_unread ? 'on' : ''}`}
-            onClick={() => onToggleRead(item)}
-            aria-label={item.is_unread ? 'Mark read' : 'Mark unread'}
-            title={item.is_unread ? 'Mark read' : 'Mark unread'}
-          >
-            <Icon name={item.is_unread ? 'check' : 'bookopen'} size={16} />
-          </button>
-          <button
-            className={`iconbtn ${item.is_archived ? 'on' : ''}`}
-            onClick={() => onToggleArchive(item)}
-            aria-label={item.is_archived ? 'Unarchive' : 'Archive'}
-            title={item.is_archived ? 'Unarchive' : 'Archive'}
-          >
-            <Icon name={item.is_archived ? 'unarchive' : 'archive'} size={16} />
-          </button>
-          <button
-            className={`iconbtn star ${item.is_favorite ? 'on' : ''}`}
-            onClick={() => onToggleFav(item)}
-            aria-label={item.is_favorite ? 'Unfavorite' : 'Favorite'}
-          >
-            <Icon name="star" size={16} />
-          </button>
-          <button
-            className="iconbtn danger-ink"
-            aria-label="Delete"
-            onClick={() => setAskDelete(true)}
-          >
-            <Icon name="trash" size={16} />
+            <Icon name="more" size={16} />
           </button>
           <button className="iconbtn" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
         </div>
@@ -362,6 +322,42 @@ export function ItemDetail({ item, onClose, onOpen, onOpenLink, onEdit, onDelete
           <button className="btn primary" onClick={() => { onClose(); onOpen(item) }}>Open</button>
         </div>
       </div>
+      {menuPos && createPortal(
+        <>
+          <div
+            className="sheet-menu-backdrop"
+            onMouseDown={e => e.stopPropagation()}
+            onClick={() => setMenuPos(null)}
+          />
+          <div
+            className="menu sheet-menu"
+            style={{ position: 'fixed', left: menuPos.x, top: menuPos.y, right: 'auto', width: 204 }}
+            role="menu"
+            onMouseDown={e => e.stopPropagation()}
+          >
+            <button onClick={() => { setMenuPos(null); onToggleReadingList(item) }}>
+              <Icon name="bookmark" size={15} /> {item.is_reading_list ? 'Remove from reading list' : 'Add to reading list'}
+            </button>
+            <button onClick={() => { setMenuPos(null); onToggleRead(item) }}>
+              <Icon name={item.is_unread ? 'check' : 'bookopen'} size={15} /> {item.is_unread ? 'Mark read' : 'Mark unread'}
+            </button>
+            <button onClick={() => { setMenuPos(null); onToggleFav(item) }}>
+              <Icon name="star" size={15} /> {item.is_favorite ? 'Unfavorite' : 'Favorite'}
+            </button>
+            <button onClick={() => { setMenuPos(null); onToggleArchive(item) }}>
+              <Icon name={item.is_archived ? 'unarchive' : 'archive'} size={15} /> {item.is_archived ? 'Unarchive' : 'Archive'}
+            </button>
+            <button onClick={() => { setMenuPos(null); onClose(); onEdit(item) }}>
+              <Icon name="edit" size={15} /> Edit
+            </button>
+            <button className="danger" onClick={() => { setMenuPos(null); setAskDelete(true) }}>
+              <Icon name="trash" size={15} /> Delete
+            </button>
+          </div>
+        </>,
+        document.body,
+      )}
+
       {askDelete && (
         <ConfirmDialog
           title={`Delete ${item.title}?`}

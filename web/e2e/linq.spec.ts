@@ -88,7 +88,7 @@ test('search pages in pages of 10 and syncs the URL', async ({ page, request }) 
   await box.press('Enter');
   await expect(page.locator('.result-card')).toHaveCount(10);
   await expect(page).toHaveURL(/[?&]q=a/);
-  await page.locator('.search-pager-btn', { hasText: '2' }).click();
+  await page.locator('.search-pager-btn').filter({ hasText: /^2$/ }).click();
   await expect(page.locator('.search-sheet-page')).toContainText('2 /');
   await expect(page.locator('.result-card').first()).toBeVisible();
   await expect(page).toHaveURL(/[?&]page=2/);
@@ -287,7 +287,7 @@ test('nested folders: drag item and drag folder in the library tree', async ({ p
   }).toBe(dst.folder.id);
 });
 
-test('read-later: unread state, saved reading list, archive view, card and sheet actions', async ({ page, request }) => {
+test('read-later: unread state, saved reading list, archive view, menus and sheet actions', async ({ page, request }) => {
   const s = Date.now();
   const title = `Read Later E2E ${s}`;
   const created = await (await request.post(BASE + '/api/items/quick', { data: { url: `https://rl-${s}.example.com/app`, title } })).json();
@@ -300,29 +300,36 @@ test('read-later: unread state, saved reading list, archive view, card and sheet
   const card = page.locator('.card').filter({ hasText: title }).first();
   await expect(card).toBeVisible();
   await expect(card.locator('.state-chip', { hasText: 'Unread' })).toBeVisible();
-  // One-click read toggle on the card.
-  await card.getByLabel('Mark read', { exact: true }).click();
+  // Card has one More menu for all actions.
+  await expect(card.locator('.card-tools .iconbtn')).toHaveCount(1);
+  await card.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Mark read', exact: true }).click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(false);
   await expect(card.locator('.state-chip', { hasText: 'Unread' })).toHaveCount(0);
-  await card.getByLabel('Mark unread', { exact: true }).click();
+  await card.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Mark unread', exact: true }).click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(true);
   // Saved reading list is separate from unread state.
-  await card.getByLabel('Add to reading list', { exact: true }).click();
+  await card.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Add to reading list', exact: true }).click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_reading_list).toBe(true);
   await expect(card.locator('.state-chip', { hasText: 'Reading list' })).toBeVisible();
-  await card.getByLabel('Mark read', { exact: true }).click();
+  await card.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Mark read', exact: true }).click();
   await expect.poll(async () => {
     const it = (await (await request.get(`${BASE}/api/items/${id}`)).json()).item;
     return `${it.is_unread}-${it.is_reading_list}`;
   }).toBe('false-true');
-  // Item sheet can toggle read state and archive.
+  // Item sheet exposes its actions under More actions.
   await card.getByLabel('More').click();
   await page.getByRole('button', { name: 'Details', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: title });
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel('Mark unread', { exact: true }).click();
+  await dialog.getByLabel('More actions').click();
+  await page.getByRole('button', { name: 'Mark unread', exact: true }).click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(true);
-  await dialog.getByLabel('Archive', { exact: true }).click();
+  await dialog.getByLabel('More actions').click();
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_archived).toBe(true);
   await page.keyboard.press('Escape');
   // Archived items leave the active view and appear in Archive.
@@ -338,10 +345,11 @@ test('read-later: unread state, saved reading list, archive view, card and sheet
   await page.locator('.archive-tab').click();
   // Reading list shows saved items regardless of read/unread state.
   await page.getByRole('tab', { name: /Reading list/ }).click();
-  await expect(page.locator('.card').filter({ hasText: title }).first()).toBeVisible();
   const listedCard = page.locator('.card').filter({ hasText: title }).first();
+  await expect(listedCard).toBeVisible();
   await expect(listedCard.locator('.state-chip', { hasText: 'Reading list' })).toBeVisible();
-  await listedCard.getByLabel('Remove from reading list', { exact: true }).click();
+  await listedCard.getByLabel('More').click();
+  await page.getByRole('button', { name: 'Remove from reading list', exact: true }).click();
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_reading_list).toBe(false);
   await expect(page.locator('.card').filter({ hasText: title })).toHaveCount(0);
   // Account setting toggle is exposed.
