@@ -39,6 +39,14 @@ pub struct Config {
     pub preview_allow_private: bool,
     /// Admin impersonation is opt-in and off by default.
     pub impersonation_enabled: bool,
+    /// Import upload size cap in bytes. Larger than the 1 MiB JSON limit.
+    pub import_max_file_bytes: usize,
+    /// Maximum bookmark rows accepted in one import file.
+    pub import_max_items: usize,
+    /// Maximum import uploads per user per rolling hour.
+    pub import_rate_limit_per_hour: i64,
+    /// Artificial pause between background metadata fetches, in milliseconds.
+    pub metadata_fetch_interval_ms: u64,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -52,6 +60,11 @@ fn parse_bool(key: &str, default: bool) -> bool {
         Ok(v) => matches!(v.trim().to_lowercase().as_str(), "true" | "1" | "yes"),
         Err(_) => default,
     }
+}
+fn env_parse<T: std::str::FromStr>(key: &str, default: T) -> T {
+    env_nonempty(key)
+        .and_then(|v| v.trim().parse::<T>().ok())
+        .unwrap_or(default)
 }
 fn split_csv(v: &str) -> Vec<String> {
     v.split(',')
@@ -110,6 +123,12 @@ impl Config {
                 .unwrap_or(false),
             preview_allow_private: parse_bool("PREVIEW_ALLOW_PRIVATE", false),
             impersonation_enabled: parse_bool("IMPERSONATION_ENABLED", false),
+            import_max_file_bytes: env_parse("IMPORT_MAX_FILE_BYTES", 25 * 1024 * 1024)
+                .clamp(1024 * 1024, 100 * 1024 * 1024) as usize,
+            import_max_items: env_parse("IMPORT_MAX_ITEMS", 20_000).clamp(1, 100_000) as usize,
+            import_rate_limit_per_hour: env_parse("IMPORT_RATE_LIMIT_PER_HOUR", 20).clamp(1, 1000),
+            metadata_fetch_interval_ms: env_parse("METADATA_FETCH_INTERVAL_MS", 250).min(60_000)
+                as u64,
         }
     }
     pub fn is_production(&self) -> bool {
@@ -222,6 +241,10 @@ mod tests {
             otel_enabled: false,
             preview_allow_private: false,
             impersonation_enabled: false,
+            import_max_file_bytes: 25 * 1024 * 1024,
+            import_max_items: 20_000,
+            import_rate_limit_per_hour: 10,
+            metadata_fetch_interval_ms: 0,
         }
     }
     #[test]

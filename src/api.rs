@@ -346,22 +346,7 @@ pub async fn ensure_tag(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uui
 }
 
 pub async fn ensure_folder(pool: &PgPool, owner_id: Uuid, name: &str) -> Option<Uuid> {
-    let name = name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    sqlx::query_scalar::<_, Uuid>(
-        r#"
-        INSERT INTO folders (id, owner_id, name) VALUES (gen_random_uuid(), $1, $2)
-        ON CONFLICT (owner_id, name) DO UPDATE SET name=excluded.name RETURNING id
-    "#,
-    )
-    .bind(owner_id)
-    .bind(name)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
+    crate::folders::ensure_folder(pool, owner_id, name).await
 }
 
 pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item> {
@@ -376,13 +361,16 @@ pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item>
         color: String,
         type_: String,
         is_favorite: bool,
+        is_unread: bool,
+        is_archived: bool,
+        is_reading_list: bool,
         created_at: time::OffsetDateTime,
         updated_at: time::OffsetDateTime,
     }
     let row = sqlx::query_as::<_, Row>(
         r#"
         SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
-               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
+               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.is_reading_list, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id WHERE i.id=$1 AND i.owner_id=$2
     "#,
     )
@@ -413,6 +401,9 @@ pub async fn fetch_item(pool: &PgPool, owner_id: Uuid, id: Uuid) -> Option<Item>
         color: row.color,
         type_: row.type_,
         is_favorite: row.is_favorite,
+        is_unread: row.is_unread,
+        is_archived: row.is_archived,
+        is_reading_list: row.is_reading_list,
         tags,
         links: links
             .into_iter()
@@ -442,6 +433,9 @@ struct ItemRow {
     color: String,
     type_: String,
     is_favorite: bool,
+    is_unread: bool,
+    is_archived: bool,
+    is_reading_list: bool,
     created_at: time::OffsetDateTime,
     updated_at: time::OffsetDateTime,
 }
@@ -512,6 +506,9 @@ async fn hydrate_items(pool: &PgPool, rows: Vec<ItemRow>) -> Vec<Item> {
             color: r.color,
             type_: r.type_,
             is_favorite: r.is_favorite,
+            is_unread: r.is_unread,
+            is_archived: r.is_archived,
+            is_reading_list: r.is_reading_list,
             tags: tags_by.remove(&r.id).unwrap_or_default(),
             links: links_by.remove(&r.id).unwrap_or_default(),
             created_at: r.created_at,
@@ -527,7 +524,7 @@ async fn load_items_by_ids(pool: &PgPool, owner_id: Uuid, ids: &[Uuid]) -> Vec<I
     let rows = sqlx::query_as::<_, ItemRow>(
         r#"
         SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
-               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
+               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.is_reading_list, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id
         WHERE i.owner_id=$1 AND i.id = ANY($2)
     "#,
@@ -540,6 +537,28 @@ async fn load_items_by_ids(pool: &PgPool, owner_id: Uuid, ids: &[Uuid]) -> Vec<I
     hydrate_items(pool, rows).await
 }
 
+/// Shared read-later filter contract for list and search endpoints.
+/// Absent archived (or false) excludes archived items; true returns archived only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReadFilter {
+    pub unread: Option<bool>,
+    pub archived: Option<bool>,
+    pub reading_list: Option<bool>,
+}
+
+impl ReadFilter {
+    pub fn new(unread: Option<bool>, archived: Option<bool>, reading_list: Option<bool>) -> Self {
+        Self {
+            unread,
+            archived,
+            reading_list,
+        }
+    }
+    pub fn archived_only(self) -> bool {
+        self.archived.unwrap_or(false)
+    }
+}
+
 pub async fn list_items(
     pool: &PgPool,
     owner_id: Uuid,
@@ -547,13 +566,16 @@ pub async fn list_items(
     type_filter: Option<String>,
     tag_filter: Option<String>,
     fav_only: bool,
+    read_filter: ReadFilter,
 ) -> Vec<Item> {
+    let archived = read_filter.archived_only();
+    let unread_filter = read_filter.unread;
     // Constant query count: items, then links and tags for those ids, grouped in
     // Rust. The tag filter runs in SQL so it never loads rows it would discard.
     let rows = sqlx::query_as::<_, ItemRow>(
         r#"
         SELECT i.id, i.folder_id, f.name as folder_name, i.title, i.description, i.icon, i.color,
-               i.type as "type_", i.is_favorite, i.created_at, i.updated_at
+               i.type as "type_", i.is_favorite, i.is_unread, i.is_archived, i.is_reading_list, i.created_at, i.updated_at
         FROM items i LEFT JOIN folders f ON f.id=i.folder_id
         WHERE i.owner_id=$1
           AND ($2::uuid IS NULL OR i.folder_id=$2)
@@ -564,6 +586,9 @@ pub async fn list_items(
                           WHERE it.item_id=i.id AND lower(t.name)=lower($5))
                OR EXISTS (SELECT 1 FROM item_links l, unnest(l.tags) AS lt(tag)
                           WHERE l.item_id=i.id AND lower(lt.tag)=lower($5)))
+          AND ($6::bool IS NULL OR i.is_unread=$6)
+          AND i.is_archived=$7
+          AND ($8::bool IS NULL OR i.is_reading_list=$8)
         ORDER BY i.is_favorite DESC, i.updated_at DESC
     "#,
     )
@@ -572,6 +597,9 @@ pub async fn list_items(
     .bind(type_filter.as_deref())
     .bind(fav_only)
     .bind(tag_filter.as_deref())
+    .bind(unread_filter)
+    .bind(archived)
+    .bind(read_filter.reading_list)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -585,6 +613,9 @@ pub struct ListQuery {
     pub type_: Option<String>,
     pub tag: Option<String>,
     pub favorite: Option<bool>,
+    pub unread: Option<bool>,
+    pub archived: Option<bool>,
+    pub reading_list: Option<bool>,
 }
 
 pub async fn h_list_items(
@@ -599,6 +630,7 @@ pub async fn h_list_items(
         q.type_,
         q.tag,
         q.favorite.unwrap_or(false),
+        ReadFilter::new(q.unread, q.archived, q.reading_list),
     )
     .await;
     Json(serde_json::json!({"items": items, "count": items.len()}))
@@ -674,10 +706,13 @@ pub async fn h_create_item(
         }
     });
     let color = input.color.clone().unwrap_or_else(|| "#0a0a0a".to_string());
+    let is_unread = input.is_unread.unwrap_or(true);
+    let is_archived = input.is_archived.unwrap_or(false);
+    let is_reading_list = input.is_reading_list.unwrap_or(false);
     let id = Uuid::new_v4();
     let tx = state.pool.begin().await.unwrap();
     let mut tx = tx;
-    if let Err(e) = sqlx::query(r#"INSERT INTO items (id, owner_id, folder_id, title, description, icon, color, type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"#).bind(id).bind(owner).bind(folder_id).bind(&title).bind(input.description.as_deref()).bind(&icon).bind(&color).bind(&type_).execute(&mut *tx).await {
+    if let Err(e) = sqlx::query(r#"INSERT INTO items (id, owner_id, folder_id, title, description, icon, color, type, is_unread, is_archived, is_reading_list) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"#).bind(id).bind(owner).bind(folder_id).bind(&title).bind(input.description.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_unread).bind(is_archived).bind(is_reading_list).execute(&mut *tx).await {
         let _ = tx.rollback().await;
         tracing::error!(error = %e, "create item failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": "internal server error"}))).into_response();
@@ -781,6 +816,9 @@ pub async fn h_quick_create(
         folder_id: input.folder_id,
         folder_name: input.folder_name,
         tags: input.tags,
+        is_unread: input.is_unread,
+        is_archived: input.is_archived,
+        is_reading_list: input.is_reading_list,
         links: Some(vec![CreateLinkInput {
             url: url.clone(),
             label: input.link_label,
@@ -816,15 +854,37 @@ pub async fn h_update_item(
     let color = input.color.unwrap_or(ex.color);
     let type_ = input.type_.unwrap_or(ex.type_);
     let is_fav = input.is_favorite.unwrap_or(ex.is_favorite);
+    let is_unread = input.is_unread.unwrap_or(ex.is_unread);
+    let is_archived = input.is_archived.unwrap_or(ex.is_archived);
+    let is_reading_list = input.is_reading_list.unwrap_or(ex.is_reading_list);
     let folder_id: Option<Uuid> = if let Some(fid) = input.folder_id {
+        let ok: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM folders WHERE id=$1 AND owner_id=$2")
+                .bind(fid)
+                .bind(owner)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+        if ok.is_none() {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error":"not_found"})),
+            )
+                .into_response();
+        }
         Some(fid)
     } else if let Some(fname) = input.folder_name {
-        ensure_folder(&state.pool, owner, &fname).await
+        if ex.folder_id.is_some() && fname.trim() == ex.folder_name.as_deref().unwrap_or("") {
+            ex.folder_id
+        } else {
+            ensure_folder(&state.pool, owner, &fname).await
+        }
     } else {
         ex.folder_id
     };
-    let _ = sqlx::query(r#"UPDATE items SET title=$1, description=$2, icon=$3, color=$4, type=$5, is_favorite=$6, folder_id=$7, updated_at=now() WHERE id=$8 AND owner_id=$9"#)
-        .bind(&title).bind(desc.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_fav).bind(folder_id).bind(id).bind(owner).execute(&state.pool).await;
+    let _ = sqlx::query(r#"UPDATE items SET title=$1, description=$2, icon=$3, color=$4, type=$5, is_favorite=$6, folder_id=$7, is_unread=$8, is_archived=$9, is_reading_list=$10, updated_at=now() WHERE id=$11 AND owner_id=$12"#)
+        .bind(&title).bind(desc.as_deref()).bind(&icon).bind(&color).bind(&type_).bind(is_fav).bind(folder_id).bind(is_unread).bind(is_archived).bind(is_reading_list).bind(id).bind(owner).execute(&state.pool).await;
     if let Some(tags) = input.tags {
         let _ = sqlx::query("DELETE FROM item_tags WHERE item_id=$1")
             .bind(id)
@@ -1069,18 +1129,7 @@ pub async fn h_list_folders(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
 ) -> impl IntoResponse {
-    #[derive(sqlx::FromRow, serde::Serialize)]
-    struct Row {
-        id: Uuid,
-        name: String,
-        color: Option<String>,
-        icon: Option<String>,
-        sort_order: i32,
-        is_default: bool,
-    }
-    // ensure default folder exists
-    let _ = sqlx::query("INSERT INTO folders (id, owner_id, name, is_default, sort_order) VALUES (gen_random_uuid(),$1,'Home',true,0) ON CONFLICT (owner_id, name) DO NOTHING").bind(auth.effective_user_id).execute(&state.pool).await;
-    let rows = sqlx::query_as::<_, Row>("SELECT id,name,color,icon,sort_order,is_default FROM folders WHERE owner_id=$1 ORDER BY sort_order, name").bind(auth.effective_user_id).fetch_all(&state.pool).await.unwrap_or_default();
+    let rows = crate::folders::list_folders(&state.pool, auth.effective_user_id).await;
     Json(serde_json::json!({"folders": rows}))
 }
 
@@ -1089,19 +1138,59 @@ pub async fn h_create_folder(
     Extension(auth): Extension<AuthUser>,
     Json(input): Json<UpsertFolderInput>,
 ) -> impl IntoResponse {
-    let name = input.name.trim().to_string();
-    if name.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"name required"})),
-        )
-            .into_response();
+    let owner = auth.effective_user_id;
+    match crate::folders::create_path(
+        &state.pool,
+        owner,
+        &input.name,
+        input.parent_id,
+        input.color.as_deref(),
+        input.icon.as_deref(),
+    )
+    .await
+    {
+        Ok(folder) => {
+            let rows = crate::folders::list_folders(&state.pool, owner).await;
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"folder": folder, "folders": rows})),
+            )
+                .into_response()
+        }
+        Err(e) => e.into_response(),
     }
-    let id = Uuid::new_v4();
-    let _ = sqlx::query("INSERT INTO folders (id, owner_id, name, color, icon) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner_id, name) DO UPDATE SET color=excluded.color, icon=excluded.icon").bind(id).bind(auth.effective_user_id).bind(&name).bind(input.color.as_deref()).bind(input.icon.as_deref()).execute(&state.pool).await;
-    h_list_folders(State(state), Extension(auth))
-        .await
-        .into_response()
+}
+
+pub async fn h_update_folder(
+    Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<UpdateFolderInput>,
+) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    match crate::folders::update_folder(&state.pool, owner, id, &input).await {
+        Ok(folder) => {
+            let rows = crate::folders::list_folders(&state.pool, owner).await;
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"folder": folder, "folders": rows})),
+            )
+                .into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn h_reorder_folders(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<ReorderFoldersInput>,
+) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    match crate::folders::reorder_folders(&state.pool, owner, input.parent_id, &input.ids).await {
+        Ok(rows) => (StatusCode::OK, Json(serde_json::json!({"folders": rows}))).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 pub async fn h_delete_folder(
@@ -1109,37 +1198,76 @@ pub async fn h_delete_folder(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
 ) -> impl IntoResponse {
-    // do not delete default
-    let is_def: Option<bool> =
-        sqlx::query_scalar("SELECT is_default FROM folders WHERE id=$1 AND owner_id=$2")
-            .bind(id)
-            .bind(auth.effective_user_id)
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-    if is_def == Some(true) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"cannot delete default folder"})),
+    let owner = auth.effective_user_id;
+    match crate::folders::delete_folder(&state.pool, owner, id).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn set_reading_list(
+    pool: &PgPool,
+    owner: Uuid,
+    item_ids: &[Uuid],
+    enabled: bool,
+) -> Result<u64, sqlx::Error> {
+    if item_ids.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        "UPDATE items SET is_reading_list=$1, updated_at=now() WHERE owner_id=$2 AND id = ANY($3)",
+    )
+    .bind(enabled)
+    .bind(owner)
+    .bind(item_ids)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn h_set_reading_list(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<ReadingListInput>,
+) -> impl IntoResponse {
+    match set_reading_list(
+        &state.pool,
+        auth.effective_user_id,
+        &input.item_ids,
+        input.enabled,
+    )
+    .await
+    {
+        Ok(updated) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "updated": updated})),
         )
-            .into_response();
+            .into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "reading list update failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "internal server error"})),
+            )
+                .into_response()
+        }
     }
-    // move items to default
-    if let Some(def) = crate::auth::default_folder_id(&state.pool, auth.effective_user_id).await {
-        let _ = sqlx::query("UPDATE items SET folder_id=$1 WHERE folder_id=$2 AND owner_id=$3")
-            .bind(def)
-            .bind(id)
-            .bind(auth.effective_user_id)
-            .execute(&state.pool)
-            .await;
+}
+
+pub async fn h_bulk_move_items(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<MoveItemsInput>,
+) -> impl IntoResponse {
+    let owner = auth.effective_user_id;
+    match crate::folders::move_items(&state.pool, owner, &input.item_ids, input.folder_id).await {
+        Ok(moved) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "moved": moved})),
+        )
+            .into_response(),
+        Err(e) => e.into_response(),
     }
-    let _ = sqlx::query("DELETE FROM folders WHERE id=$1 AND owner_id=$2")
-        .bind(id)
-        .bind(auth.effective_user_id)
-        .execute(&state.pool)
-        .await;
-    (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response()
 }
 
 pub async fn h_list_tags(
@@ -1166,6 +1294,9 @@ pub struct SearchQuery {
     pub q: String,
     pub page: Option<u32>,
     pub page_size: Option<u32>,
+    pub unread: Option<bool>,
+    pub archived: Option<bool>,
+    pub reading_list: Option<bool>,
 }
 #[derive(Debug, Deserialize)]
 pub struct AutocompleteQuery {
@@ -1191,7 +1322,10 @@ pub async fn search_candidates(
     owner_id: Uuid,
     query: &str,
     max: i64,
+    read_filter: ReadFilter,
 ) -> (Vec<(f64, Item)>, bool) {
+    let archived = read_filter.archived_only();
+    let unread_filter = read_filter.unread;
     let q = query.trim().to_lowercase();
     if q.is_empty() || max <= 0 {
         return (Vec::new(), false);
@@ -1259,6 +1393,9 @@ pub async fn search_candidates(
         JOIN matches m ON m.id = i.id
         LEFT JOIN folders f ON f.id = i.folder_id
         WHERE i.owner_id = $1
+          AND ($6::bool IS NULL OR i.is_unread=$6)
+          AND i.is_archived=$7
+          AND ($8::bool IS NULL OR i.is_reading_list=$8)
         ORDER BY GREATEST(
           similarity(i.title, $3),
           similarity(left(coalesce(i.description, ''), 200), $3),
@@ -1272,6 +1409,9 @@ pub async fn search_candidates(
     .bind(&q)
     .bind(max)
     .bind(tokens.as_slice())
+    .bind(unread_filter)
+    .bind(archived)
+    .bind(read_filter.reading_list)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -1302,9 +1442,16 @@ pub async fn search_page(
     query: &str,
     page: usize,
     page_size: usize,
+    read_filter: ReadFilter,
 ) -> (Vec<(f64, Item)>, usize, bool) {
-    let (ranked, capped) =
-        search_candidates(pool, owner_id, query, SEARCH_MAX_CANDIDATES as i64).await;
+    let (ranked, capped) = search_candidates(
+        pool,
+        owner_id,
+        query,
+        SEARCH_MAX_CANDIDATES as i64,
+        read_filter,
+    )
+    .await;
     let total = ranked.len();
     let (start, end) = page_bounds(total, page, page_size);
     (ranked[start..end].to_vec(), total, capped)
@@ -1337,8 +1484,15 @@ pub async fn h_search(
             .into_response();
     }
     state.metrics.inc1("searches_total");
-    let (scored, total, capped) =
-        search_page(&state.pool, auth.effective_user_id, &qv, page, page_size).await;
+    let (scored, total, capped) = search_page(
+        &state.pool,
+        auth.effective_user_id,
+        &qv,
+        page,
+        page_size,
+        ReadFilter::new(q.unread, q.archived, q.reading_list),
+    )
+    .await;
     let results: Vec<serde_json::Value> = scored
         .into_iter()
         .map(|(s, item)| serde_json::json!({"score": s, "item": item}))
@@ -1465,9 +1619,10 @@ pub async fn h_me(
         display_name: Option<String>,
         avatar_url: Option<String>,
         is_admin: bool,
+        mark_read_on_open: bool,
     }
     let u = sqlx::query_as::<_, Row>(
-        "SELECT id, email, display_name, avatar_url, is_admin FROM users WHERE id=$1",
+        "SELECT id, email, display_name, avatar_url, is_admin, mark_read_on_open FROM users WHERE id=$1",
     )
     .bind(auth.effective_user_id)
     .fetch_optional(&state.pool)
@@ -1475,7 +1630,7 @@ pub async fn h_me(
     .ok()
     .flatten();
     let imp_enabled = state.config.impersonation_enabled;
-    let (id, email, name, avatar, is_admin, can_imp) = match u {
+    let (id, email, name, avatar, is_admin, can_imp, mark_read) = match u {
         Some(r) => {
             let adm = auth.is_admin || r.is_admin;
             (
@@ -1485,6 +1640,7 @@ pub async fn h_me(
                 r.avatar_url,
                 adm,
                 adm && imp_enabled,
+                r.mark_read_on_open,
             )
         }
         None => (
@@ -1494,11 +1650,27 @@ pub async fn h_me(
             None,
             auth.is_admin,
             auth.is_admin && imp_enabled,
+            true,
         ),
     };
     Json(
-        serde_json::json!({"user": {"id": id, "sub": auth.oidc_sub, "effective_id": auth.effective_user_id.to_string(), "email": email, "display_name": name, "avatar_url": avatar, "is_admin": is_admin, "can_impersonate": can_imp, "impersonating": auth.impersonating, "via": auth.via}}),
+        serde_json::json!({"user": {"id": id, "sub": auth.oidc_sub, "effective_id": auth.effective_user_id.to_string(), "email": email, "display_name": name, "avatar_url": avatar, "is_admin": is_admin, "can_impersonate": can_imp, "impersonating": auth.impersonating, "via": auth.via, "settings": {"mark_read_on_open": mark_read}}}),
     )
+}
+
+pub async fn h_update_me(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Json(input): Json<UpdateMeInput>,
+) -> impl IntoResponse {
+    if let Some(mark) = input.mark_read_on_open {
+        let _ = sqlx::query("UPDATE users SET mark_read_on_open=$1, updated_at=now() WHERE id=$2")
+            .bind(mark)
+            .bind(auth.effective_user_id)
+            .execute(&state.pool)
+            .await;
+    }
+    h_me(State(state), Extension(auth)).await
 }
 
 pub async fn h_stats(

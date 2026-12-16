@@ -69,15 +69,29 @@ Batch export with W3C trace-context propagation. Spans are created per
 request (`http.request`) with method, matched route, status and latency
 attributes, and the exported trace id matches the `trace_id` in JSON logs.
 
+## Import and export
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `IMPORT_MAX_FILE_BYTES` | `26214400` (25 MiB) | Maximum raw import upload size. Clamped between 1 and 100 MiB. Raise your reverse proxy body limit to match if you increase it |
+| `IMPORT_MAX_ITEMS` | `20000` | Maximum bookmark rows accepted in one import file (1 to 100000) |
+| `IMPORT_RATE_LIMIT_PER_HOUR` | `20` | Maximum import uploads per user per rolling hour (database-backed, works across instances) |
+| `METADATA_FETCH_INTERVAL_MS` | `250` | Pause between background metadata fetch jobs (title, description, favicon, preview) for rate limiting. Set to `0` only for local tests |
+
 ## Rate limiting
 
-None in-process, by design. linq is stateless (sessions are signed
-cookies, tokens are verified against the IdP), so instances scale
-horizontally behind a load balancer with no shared state. If you need
-rate limiting, put it at your edge/reverse proxy, which can enforce it
-consistently across instances.
+The general API has no in-process request rate limiting, by design. linq is
+stateless (sessions are signed cookies, tokens are verified against the IdP),
+so instances scale horizontally behind a load balancer with no shared state.
+If you need request rate limiting, put it at your edge/reverse proxy, which
+can enforce it consistently across instances. Imports additionally have a
+per-user, Postgres-backed hourly limit (`IMPORT_RATE_LIMIT_PER_HOUR`) and one
+active import per user at a time, so they stay safe across replicas.
 
-Body limit is 1 MiB and requests time out after 30s.
+Normal JSON API bodies are limited to 1 MiB and requests time out after 30s.
+`POST /api/imports` uses `IMPORT_MAX_FILE_BYTES` and a 120s timeout, and export
+routes stream without the 30s timeout. If a reverse proxy sits in front, keep
+its body limit and read timeout at least as generous as those values.
 
 ## UI customization (no env vars)
 

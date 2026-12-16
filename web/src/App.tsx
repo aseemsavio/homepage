@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type Item, type ItemLink, type RecentGroups, type User } from './api'
+import { api, type Folder, type Item, type ItemLink, type RecentGroups, type User } from './api'
 import { Icon } from './icons'
 import { AddWizard, EditSheet } from './components'
 import { SearchStage } from './Search'
 import { Library } from './Library'
 import { Admin } from './Admin'
+import { Settings } from './Settings'
 
 function useTheme() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -41,6 +42,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [items, setItems] = useState<Item[]>([])
+  const [folders, setFolders] = useState<Folder[]>([])
   const [itemsLoaded, setItemsLoaded] = useState(false)
   const [recent, setRecent] = useState<RecentGroups>({ frequent: [], recent: [], count: 0 })
   const [err, setErr] = useState('')
@@ -75,6 +77,15 @@ export default function App() {
     }
   }, [])
 
+  const loadFolders = useCallback(async () => {
+    try {
+      const r = await api.folders()
+      setFolders(r.folders)
+    } catch (e: any) {
+      if (e.status !== 401) setErr(e.message)
+    }
+  }, [])
+
   const loadRecent = useCallback(async () => {
     try {
       const rec = await api.recent()
@@ -87,6 +98,10 @@ export default function App() {
   const load = useCallback(async () => {
     await Promise.all([loadItems(), loadRecent()])
   }, [loadItems, loadRecent])
+
+  const reloadAll = useCallback(async () => {
+    await Promise.all([loadItems(), loadFolders(), loadRecent()])
+  }, [loadItems, loadFolders, loadRecent])
 
   useEffect(() => {
     (async () => {
@@ -102,12 +117,12 @@ export default function App() {
       } finally { setAuthLoading(false) }
       // Search and recents load independently, so the library payload never
       // blocks the first paint of the search stage.
-      if (signedIn) loadItems()
+      if (signedIn) { loadItems(); loadFolders() }
     })()
-  }, [loadRecent, loadItems])
+  }, [loadRecent, loadItems, loadFolders])
 
   useEffect(() => {
-    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/library') ? 'Library' : 'linq'
+    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/settings') ? 'Settings' : path.startsWith('/library') ? 'Library' : 'linq'
   }, [path])
 
   useEffect(() => {
@@ -145,14 +160,26 @@ export default function App() {
       .catch(() => {})
   }
 
+  const markReadOnOpen = (it: Item) => {
+    if (!user?.settings?.mark_read_on_open || !it.is_unread) return
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_unread: false } : x))
+    api.update(it.id, { is_unread: false })
+      .then(r => setItems(prev => prev.map(x => x.id === it.id ? r.item : x)))
+      .catch(() => { load() })
+  }
+
   const openItem = (it: Item, link?: ItemLink) => {
     const chosen = link || it.links[0]
     if (!chosen) { setEditItem(it); return }
     window.open(chosen.url, '_blank', 'noopener')
     remember(it, chosen)
+    markReadOnOpen(it)
   }
 
-  const recordLink = (it: Item, link: ItemLink) => { remember(it, link) }
+  const recordLink = (it: Item, link: ItemLink) => {
+    remember(it, link)
+    markReadOnOpen(it)
+  }
 
   const copyItem = (it: Item) => {
     const url = it.links[0]?.url
@@ -188,6 +215,49 @@ export default function App() {
       const r = await api.update(it.id, { is_favorite: !it.is_favorite })
       setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
     } catch { load() }
+  }
+
+  const toggleRead = async (it: Item) => {
+    const next = !it.is_unread
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_unread: next } : x))
+    try {
+      const r = await api.update(it.id, { is_unread: next })
+      setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
+    } catch { load() }
+  }
+
+  const toggleArchive = async (it: Item) => {
+    const next = !it.is_archived
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_archived: next } : x))
+    try {
+      const r = await api.update(it.id, { is_archived: next })
+      setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
+    } catch { load() }
+  }
+
+  const toggleReadingList = async (it: Item) => {
+    const next = !it.is_reading_list
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_reading_list: next } : x))
+    try {
+      const r = await api.update(it.id, { is_reading_list: next })
+      setItems(prev => prev.map(x => x.id === it.id ? r.item : x))
+    } catch { load() }
+  }
+
+  const toggleReadOnOpen = async () => {
+    const cur = !!user?.settings?.mark_read_on_open
+    setUser(u => u ? { ...u, settings: { mark_read_on_open: !cur } } : u)
+    try {
+      const r = await api.updateMe({ mark_read_on_open: !cur })
+      setUser(r.user)
+    } catch {
+      setUser(u => u ? { ...u, settings: { mark_read_on_open: cur } } : u)
+    }
+  }
+
+  const moveItems = async (ids: string[], folderId: string | null) => {
+    await api.moveItems(ids, folderId)
+    await Promise.all([loadItems(), loadFolders()])
   }
 
   const doDelete = (it: Item) => {
@@ -226,6 +296,7 @@ export default function App() {
 
   const onLibrary = path.startsWith('/library')
   const onAdmin = path.startsWith('/admin')
+  const onSettings = path.startsWith('/settings')
 
   return (
     <div>
@@ -251,7 +322,7 @@ export default function App() {
         <button className="iconbtn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Theme">
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
         </button>
-        {!onAdmin && (
+        {!onAdmin && !onSettings && (
           <button className="btn primary labeled" onClick={() => { setAddUrl(''); setAddOpen(true) }}>
             <Icon name="plus" size={15} />
             <span className="txt">Add</span>
@@ -274,6 +345,9 @@ export default function App() {
                     <Icon name="users" size={15} /> Users
                   </button>
                 )}
+                <button onClick={() => { setMenu(false); go('/settings') }}>
+                  <Icon name="settings" size={15} /> Settings
+                </button>
                 <button onClick={() => { window.location.href = '/auth/logout' }}>
                   <Icon name="logout" size={15} /> Sign out
                 </button>
@@ -306,15 +380,29 @@ export default function App() {
 
       {onAdmin && user.is_admin ? (
         <Admin user={user} onImpersonate={impersonate} />
+      ) : onSettings ? (
+        <Settings
+          markReadOnOpen={!!user.settings?.mark_read_on_open}
+          onToggleReadOnOpen={toggleReadOnOpen}
+          onLibraryChanged={reloadAll}
+          onToast={flash}
+        />
       ) : onLibrary ? (
         <Library
           items={items}
+          folders={folders}
+          onFoldersChange={setFolders}
+          onMoveItems={moveItems}
+          onToast={flash}
           loading={!itemsLoaded}
           version={version}
           onOpen={openItem}
           onEdit={setEditItem}
           onDelete={doDelete}
           onToggleFav={toggleFav}
+          onToggleRead={toggleRead}
+          onToggleArchive={toggleArchive}
+          onToggleReadingList={toggleReadingList}
           onCopy={copyItem}
           onRecordLink={recordLink}
           onAdd={() => { setAddUrl(''); setAddOpen(true) }}
@@ -328,13 +416,16 @@ export default function App() {
           onEdit={setEditItem}
           onDelete={doDelete}
           onToggleFav={toggleFav}
+          onToggleRead={toggleRead}
+          onToggleArchive={toggleArchive}
+          onToggleReadingList={toggleReadingList}
           onCopy={copyItem}
           onActiveChange={setSearchOpen}
           navSignal={navSignal}
         />
       )}
 
-      {!searchOpen && !onAdmin && (
+      {!searchOpen && !onAdmin && !onSettings && (
         <button className="fab" onClick={() => { setAddUrl(''); setAddOpen(true) }} aria-label="Add">
           <Icon name="plus" size={20} />
         </button>
@@ -347,6 +438,7 @@ export default function App() {
           onClose={() => setAddOpen(false)}
           onCreated={(it) => {
             setItems(p => [it, ...p])
+            loadFolders()
             setAddOpen(false)
             flash('Added')
           }}
@@ -360,6 +452,7 @@ export default function App() {
           onClose={() => setEditItem(null)}
           onSaved={(it) => {
             setItems(p => p.map(x => x.id === it.id ? it : x))
+            loadFolders()
             setEditItem(null)
             flash('Saved')
           }}

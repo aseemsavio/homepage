@@ -23,6 +23,7 @@ pub struct User {
     pub avatar_url: Option<String>,
     pub is_admin: bool,
     pub can_impersonate: bool,
+    pub mark_read_on_open: bool,
     #[serde(serialize_with = "serialize_rfc3339")]
     pub created_at: OffsetDateTime,
 }
@@ -37,6 +38,8 @@ pub struct Folder {
     pub icon: Option<String>,
     pub sort_order: i32,
     pub is_default: bool,
+    pub parent_id: Option<Uuid>,
+    pub is_pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +74,9 @@ pub struct Item {
     #[serde(rename = "type")]
     pub type_: String,
     pub is_favorite: bool,
+    pub is_unread: bool,
+    pub is_archived: bool,
+    pub is_reading_list: bool,
     pub tags: Vec<String>,
     pub links: Vec<ItemLink>,
     #[serde(serialize_with = "serialize_rfc3339")]
@@ -98,6 +104,9 @@ pub struct CreateItemInput {
     pub folder_id: Option<Uuid>,
     pub folder_name: Option<String>,
     pub tags: Option<Vec<String>>,
+    pub is_unread: Option<bool>,
+    pub is_archived: Option<bool>,
+    pub is_reading_list: Option<bool>,
     pub links: Option<Vec<CreateLinkInput>>,
     pub url: Option<String>,
 }
@@ -114,6 +123,9 @@ pub struct QuickCreateInput {
     pub folder_id: Option<Uuid>,
     pub folder_name: Option<String>,
     pub tags: Option<Vec<String>>,
+    pub is_unread: Option<bool>,
+    pub is_archived: Option<bool>,
+    pub is_reading_list: Option<bool>,
     pub link_label: Option<String>,
     pub link_icon: Option<String>,
     pub link_tags: Option<Vec<String>>,
@@ -131,6 +143,9 @@ pub struct UpdateItemInput {
     pub folder_name: Option<String>,
     pub tags: Option<Vec<String>>,
     pub is_favorite: Option<bool>,
+    pub is_unread: Option<bool>,
+    pub is_archived: Option<bool>,
+    pub is_reading_list: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -138,6 +153,48 @@ pub struct UpsertFolderInput {
     pub name: String,
     pub color: Option<String>,
     pub icon: Option<String>,
+    pub parent_id: Option<Uuid>,
+}
+
+fn deserialize_double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateFolderInput {
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub parent_id: Option<Option<Uuid>>,
+    pub is_pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReorderFoldersInput {
+    pub parent_id: Option<Uuid>,
+    pub ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateMeInput {
+    pub mark_read_on_open: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReadingListInput {
+    pub item_ids: Vec<Uuid>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MoveItemsInput {
+    pub item_ids: Vec<Uuid>,
+    pub folder_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

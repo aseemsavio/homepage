@@ -37,10 +37,31 @@ item sheet: description, folder, tags, every link and its tags, and a primary
 Open button. Hovering a card shows a server-fetched OpenGraph thumbnail of the
 primary link. Private and loopback ranges are blocked by default, so the
 browser never talks to third-party sites. The library also has All, Apps,
-Links, and Favorites tabs, collapsible folders, pagination, and keyboard
-navigation.
+Links, Favorites and Reading list tabs, an Archive view, a saved reading-list
+flag independent of unread/read with MCP tools, unread/read and archive
+actions on cards and in the item sheet, collapsible nested folders (path create,
+drag to reorder/nest, icons and colors, pinning, drag items between folders),
+pagination, and keyboard navigation. Settings has a minimal preferences page,
+including an optional Mark read on open toggle (on by default).
 
 ![Item detail, dark](docs/assets/detail-dark.png)
+
+## Import and export
+
+Settings has a guided import flow for Netscape HTML (Safari, Chrome, Firefox,
+Raindrop and Pinboard HTML exports), Pocket CSV, Raindrop CSV, Pinboard JSON
+and linq JSON archives. Files are parsed and checked for exact, normalized and
+within-file URL duplicates before anything is written. Review the preview and
+choose Skip, Replace, Merge or Import anyway per row or as a default. Imports
+run as durable Postgres-backed background jobs with per-user limits, per-row
+error reporting, folder reuse and paced background metadata enrichment
+(title, description, favicon, preview) with retry and SSRF protection.
+
+Settings can also export bookmarks as Netscape HTML or a full linq JSON
+archive. Exports stream from Postgres per user, include folders, links, tags,
+descriptions, read/archive state and timestamps, and optional archived items.
+See [docs/API.md](docs/API.md) and [docs/PRODUCTION.md](docs/PRODUCTION.md)
+for formats, limits and backup/restore steps.
 
 ## AI agents and MCP
 
@@ -50,6 +71,8 @@ bookmarks instead of inventing URLs.
 
 Tools: `list_items`, `search_items`, `get_item`, `create_item`, `quick_create`,
 `update_item`, `delete_item`, `add_link`, `list_folders`, `create_folder`,
+`update_folder`, `reorder_folders`, `move_items`, `list_reading_list`,
+`add_to_reading_list`, `remove_from_reading_list`,
 `list_tags`, `get_stats`.
 
 MCP clients authenticate through a built-in OAuth 2.1 flow with PKCE and
@@ -161,6 +184,19 @@ Everything is configured through environment variables. Full notes are in
 | `OAUTH_ALLOWED_REDIRECT_ORIGINS` | none | Extra redirect origins for MCP client registration, comma separated |
 | `PREVIEW_ALLOW_PRIVATE` | `false` | Allow preview fetches to reach private, loopback, and metadata addresses |
 
+### Import and export
+
+Normal JSON API requests are limited to 1 MiB and time out after 30 seconds.
+Imports use their own byte limit and timeout; exports are GET downloads that
+stream from Postgres without a request body or the 30 second limit.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `IMPORT_MAX_FILE_BYTES` | `26214400` (25 MiB) | Maximum import upload size. Clamped between 1 and 100 MiB. Raise your reverse proxy body limit to match if you increase it |
+| `IMPORT_MAX_ITEMS` | `20000` | Maximum bookmark rows accepted in one import file (1 to 100000) |
+| `IMPORT_RATE_LIMIT_PER_HOUR` | `20` | Maximum import uploads per user per rolling hour |
+| `METADATA_FETCH_INTERVAL_MS` | `250` | Pause between background metadata fetches after import; set to `0` only for local tests |
+
 ### Observability
 
 | Variable | Default | Purpose |
@@ -196,8 +232,10 @@ scales horizontally behind a Service with no sticky sessions and no Redis.
 `/healthz` and `/readyz` are available for probes, with `/readyz` checking the
 database. Migrations are forward-only and idempotent; with many replicas,
 apply them once from a Job before starting pods. Rate limiting is intentionally
-left to your ingress, which keeps limits consistent across replicas. Request
-body limit is 1 MiB and requests time out after 30 seconds.
+left to your ingress, which keeps limits consistent across replicas. Normal
+JSON API request bodies are limited to 1 MiB and time out after 30 seconds.
+Import uploads use `IMPORT_MAX_FILE_BYTES` (default 25 MiB) with a 120 second
+timeout, and export downloads stream without the 30 second timeout.
 
 More documentation:
 
