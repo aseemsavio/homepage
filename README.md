@@ -184,6 +184,19 @@ Everything is configured through environment variables. Full notes are in
 | `OAUTH_ALLOWED_REDIRECT_ORIGINS` | none | Extra redirect origins for MCP client registration, comma separated |
 | `PREVIEW_ALLOW_PRIVATE` | `false` | Allow preview fetches to reach private, loopback, and metadata addresses |
 
+### Import and export
+
+Normal JSON API requests are limited to 1 MiB and time out after 30 seconds.
+Imports use their own byte limit and timeout; exports are GET downloads that
+stream from Postgres without a request body or the 30 second limit.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `IMPORT_MAX_FILE_BYTES` | `26214400` (25 MiB) | Maximum import upload size. Clamped between 1 and 100 MiB. Raise your reverse proxy body limit to match if you increase it |
+| `IMPORT_MAX_ITEMS` | `20000` | Maximum bookmark rows accepted in one import file (1 to 100000) |
+| `IMPORT_RATE_LIMIT_PER_HOUR` | `20` | Maximum import uploads per user per rolling hour |
+| `METADATA_FETCH_INTERVAL_MS` | `250` | Pause between background metadata fetches after import; set to `0` only for local tests |
+
 ### Observability
 
 | Variable | Default | Purpose |
@@ -219,8 +232,10 @@ scales horizontally behind a Service with no sticky sessions and no Redis.
 `/healthz` and `/readyz` are available for probes, with `/readyz` checking the
 database. Migrations are forward-only and idempotent; with many replicas,
 apply them once from a Job before starting pods. Rate limiting is intentionally
-left to your ingress, which keeps limits consistent across replicas. Request
-body limit is 1 MiB and requests time out after 30 seconds.
+left to your ingress, which keeps limits consistent across replicas. Normal
+JSON API request bodies are limited to 1 MiB and time out after 30 seconds.
+Import uploads use `IMPORT_MAX_FILE_BYTES` (default 25 MiB) with a 120 second
+timeout, and export downloads stream without the 30 second timeout.
 
 More documentation:
 

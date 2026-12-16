@@ -446,6 +446,17 @@ def main():
               rdone2.get("import", {}).get("status") == "completed" and rdone2.get("import", {}).get("imported_count") == 1 and len(restored) == 1 and restored[0].get("title") == "Read, me" and restored[0].get("created_at", "").startswith("2023-11-14"),
               json.dumps(rdone2.get("import", {}))[:220])
 
+    # Import uploads are not bound by the normal 1 MiB JSON API body limit.
+    big_html = (
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<!--" + ("x" * (1100 * 1024)) + "-->\n"
+        f"<DL><p><DT><A HREF=\"https://big-{itag}.invalid/a\">Big {itag}</A></DL><p>"
+    ).encode()
+    st, _, bigup = c.json("POST", "/api/imports?filename=big.html", big_html, {"Content-Type": "text/html"})
+    big_id = bigup.get("import", {}).get("id")
+    check("import upload above 1 MiB accepted", st == 201 and bigup.get("import", {}).get("total_rows") == 1, json.dumps(bigup)[:160])
+    if big_id:
+        c.json("DELETE", f"/api/imports/{big_id}")
+
     # Unsupported format and empty file fail cleanly.
     st, _, badfmt = c.json("POST", "/api/imports?filename=notes.txt", b"just some notes", {"Content-Type": "text/plain"})
     check("unsupported import format rejected", st == 400 and badfmt.get("error") == "unsupported_format", json.dumps(badfmt)[:160])
