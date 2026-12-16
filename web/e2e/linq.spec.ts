@@ -211,7 +211,7 @@ test('delete removes an item', async ({ page }) => {
   }, { timeout: 10000 }).toBe(404);
 });
 
-test('nested folders: path create, rename, pin, bulk move and delete guard', async ({ page, request }) => {
+test('nested folders: path create, rename, pin and delete guard', async ({ page, request }) => {
   const fs = Date.now();
   const root = `Nested UI ${fs}`;
   const child = `Child ${fs}`;
@@ -243,22 +243,7 @@ test('nested folders: path create, rename, pin, bulk move and delete guard', asy
   expect(renamed.name).toBe(`${child} Renamed`);
   await page.getByLabel(`Pin ${child} Renamed`).click();
   await expect(page.getByText('Pinned')).toBeVisible();
-  // Bulk move through selection mode back to Home.
-  const home = all.folders.find((f: any) => f.is_default);
-  await page.getByRole('button', { name: 'Select', exact: true }).click();
-  await page.locator('.card').filter({ hasText: `Nested Item ${fs}` }).first().locator('.card-hit').click();
-  await page.getByLabel('Move selected to').selectOption(home.id);
-  await page.getByRole('button', { name: 'Move', exact: true }).click();
-  await expect(page.getByText('Moved')).toBeVisible();
-  await expect.poll(async () => {
-    const r = await (await request.get(`${BASE}/api/items/${itemId}`)).json();
-    return r.item?.folder_id;
-  }).toBe(home.id);
   // Non-empty delete is refused with a message.
-  await request.post(BASE + '/api/items/move', { data: { item_ids: [itemId], folder_id: childFolder.id } });
-  await page.getByRole('button', { name: 'Done', exact: true }).click();
-  await page.reload();
-  await page.getByLabel('Filter library').fill(`Nested Item ${fs}`);
   await page.getByLabel(`Folder actions for ${child} Renamed`).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.locator('.confirm').getByRole('button', { name: 'Delete', exact: true }).click();

@@ -145,13 +145,14 @@ function buildTree(folders: Folder[], items: Item[]): FolderNode[] {
   return roots
 }
 
-function pruneEmpty(nodes: FolderNode[]): FolderNode[] {
+function pruneTree(nodes: FolderNode[], keepEmpty: boolean, foldersWithItems: Set<string>): FolderNode[] {
   const out: FolderNode[] = []
   for (const node of nodes) {
-    const children = pruneEmpty(node.children)
-    if (node.items.length > 0 || children.length > 0) {
-      out.push({ ...node, children })
-    }
+    const children = pruneTree(node.children, keepEmpty, foldersWithItems)
+    const show = node.items.length > 0
+      || children.length > 0
+      || (keepEmpty && !foldersWithItems.has(node.folder.id))
+    if (show) out.push({ ...node, children })
   }
   return out
 }
@@ -277,6 +278,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
   const [pages, setPages] = useState<Record<Section, number>>({ app: 1, link: 1, fav: 1 })
   const [detail, setDetail] = useState<Item | null>(null)
   const [folderOpen, setFolderOpen] = useState<Record<string, boolean>>({})
+  const [folderPages, setFolderPages] = useState<Record<string, number>>({})
   const [newOpen, setNewOpen] = useState(false)
   const [newName, setNewName] = useState('')
   const [newErr, setNewErr] = useState('')
@@ -284,10 +286,6 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
   const [editingFolder, setEditingFolder] = useState<Folder | null>(null)
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null)
   const [folderMenu, setFolderMenu] = useState<{ folder: Folder; x: number; y: number } | null>(null)
-  const [selectMode, setSelectMode] = useState(false)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [moveTarget, setMoveTarget] = useState('')
-  const [moving, setMoving] = useState(false)
   const [dropHint, setDropHint] = useState<{ id: string; pos: DropPos } | null>(null)
   const dragRef = useRef<DragInfo | null>(null)
   const pageRef = useRef<HTMLElement | null>(null)
@@ -298,12 +296,11 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
   const previewSeen = useRef<Record<string, 'ok' | 'none'>>({})
   const previewToken = useRef(0)
   const lastFocus = useRef<HTMLElement | null>(null)
-  const homeId = useMemo(() => folders.find(f => f.is_default)?.id || '', [folders])
   const ordered = useMemo(() => orderedFolders(folders), [folders])
-
-  useEffect(() => {
-    if (homeId && (!moveTarget || !folders.some(f => f.id === moveTarget))) setMoveTarget(homeId)
-  }, [homeId, moveTarget, folders])
+  const foldersWithItems = useMemo(
+    () => new Set(items.map(i => i.folder_id).filter((x): x is string => !!x)),
+    [items],
+  )
 
   // Return focus to the card that opened the sheet, so Escape does not drop the
   // keyboard user back at the top of the page.
@@ -465,7 +462,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
     [items, q],
   )
 
-  useEffect(() => { setPages({ app: 1, link: 1, fav: 1 }) }, [q, tab, sizes.app, sizes.link, sizes.fav])
+  useEffect(() => { setPages({ app: 1, link: 1, fav: 1 }); setFolderPages({}) }, [q, tab, sizes.app, sizes.link, sizes.fav])
 
   const sections: Section[] = tab === 'all' ? ['app', 'link'] : [tab]
   const total = apps.length + links.length
@@ -577,37 +574,11 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
     }
   }
 
-  const toggleSelect = (it: Item) => {
-    setSelected(prev => {
-      const next = new Set(prev)
-      if (next.has(it.id)) next.delete(it.id)
-      else next.add(it.id)
-      return next
-    })
-  }
-
-  const moveSelected = async () => {
-    if (selected.size === 0) return
-    setMoving(true)
-    try {
-      await onMoveItems([...selected], moveTarget || null)
-      setSelected(new Set())
-      onToast?.('Moved')
-    } catch (e: any) {
-      onToast?.(folderError(e))
-    } finally {
-      setMoving(false)
-    }
-  }
-
   const renderCard = (it: Item, i: number) => (
     <ItemCard
       key={it.id}
       item={it}
       index={i}
-      selectable={selectMode}
-      selected={selected.has(it.id)}
-      onSelect={toggleSelect}
       onDragStartItem={x => { dragRef.current = { kind: 'item', id: x.id } }}
       onOpen={onOpen}
       onDetail={openDetail}
@@ -620,7 +591,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
     />
   )
 
-  const renderNode = (node: FolderNode, depth: number, rootIdx: number, key: string): React.ReactNode => {
+  const renderNode = (node: FolderNode, depth: number, rootIdx: number, key: string, section: Section): React.ReactNode => {
     const f = node.folder
     const real = !!folders.some(x => x.id === f.id)
     const panelId = `folder-${key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
@@ -630,6 +601,11 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
     const hint = dropHint && dropHint.id === f.id
     const siblings = real ? ordered.filter(x => x.parent_id === f.parent_id) : []
     const sIdx = siblings.findIndex(x => x.id === f.id)
+    const pageSize = sizes[section]
+    const pageKey = `${section}:${f.id}`
+    const folderTotalPages = Math.max(1, Math.ceil(node.items.length / pageSize))
+    const folderPage = Math.min(folderPages[pageKey] || 1, folderTotalPages)
+    const visibleItems = node.items.slice((folderPage - 1) * pageSize, folderPage * pageSize)
     return (
       <div className={`folder-block ${depth > 0 ? 'nested' : ''}`} key={key}>
         <div
@@ -716,8 +692,27 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
         </div>
         <div className={`folder-body ${open ? 'open' : ''}`} id={panelId}>
           <div className="folder-body-inner">
-            {node.items.length > 0 && <div className="grid">{node.items.map((it, i) => renderCard(it, i))}</div>}
-            {node.children.map((child, i) => renderNode(child, depth + 1, i, `${key}-${child.folder.id}`))}
+            {folderTotalPages > 1 && (
+              <div className="pagenav folder-pager">
+                <button
+                  disabled={folderPage <= 1}
+                  onClick={() => setFolderPages(prev => ({ ...prev, [pageKey]: folderPage - 1 }))}
+                  aria-label={`Previous page in ${f.name}`}
+                >
+                  <Icon name="chevronLeft" size={13} />
+                </button>
+                <span>{folderPage} / {folderTotalPages}</span>
+                <button
+                  disabled={folderPage >= folderTotalPages}
+                  onClick={() => setFolderPages(prev => ({ ...prev, [pageKey]: folderPage + 1 }))}
+                  aria-label={`Next page in ${f.name}`}
+                >
+                  <Icon name="chevron" size={13} />
+                </button>
+              </div>
+            )}
+            {visibleItems.length > 0 && <div className="grid">{visibleItems.map((it, i) => renderCard(it, i))}</div>}
+            {node.children.map((child, i) => renderNode(child, depth + 1, i, `${key}-${child.folder.id}`, section))}
           </div>
         </div>
       </div>
@@ -738,13 +733,6 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
       <div className="lib-head">
         <h1 className="lib-title">Library</h1>
         <div className="lib-tools">
-          <button
-            className={`btn ghost ${selectMode ? 'on' : ''}`}
-            onClick={() => { setSelectMode(m => !m); setSelected(new Set()) }}
-            aria-pressed={selectMode}
-          >
-            <Icon name="check" size={14} /> {selectMode ? 'Done' : 'Select'}
-          </button>
           <button className="btn ghost" onClick={() => { setNewOpen(o => !o); setNewErr('') }}>
             <Icon name="folderplus" size={14} /> New folder
           </button>
@@ -776,23 +764,6 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
           <button className="btn ghost" type="button" onClick={() => { setNewOpen(false); setNewName(''); setNewErr('') }}>Cancel</button>
           {newErr && <span className="folder-error" role="alert">{newErr}</span>}
         </form>
-      )}
-
-      {selectMode && (
-        <div className="select-bar">
-          <span>{selected.size} selected</span>
-          <select
-            className="inp select-move"
-            value={moveTarget}
-            onChange={e => setMoveTarget(e.target.value)}
-            aria-label="Move selected to"
-          >
-            {ordered.map(f => <option key={f.id} value={f.id}>{folderPath(folders, f.id)}</option>)}
-          </select>
-          <button className="btn primary" disabled={selected.size === 0 || moving} onClick={moveSelected}>
-            {moving ? 'Moving' : 'Move'}
-          </button>
-        </div>
       )}
 
       <div className="tabs" role="tablist" aria-label="Type">
@@ -837,12 +808,12 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
         const list = t === 'app' ? apps : t === 'link' ? links : favs
         if (total === 0 && t !== 'fav') return null
         const size = sizes[t]
-        const totalPages = Math.max(1, Math.ceil(list.length / size))
+        const favTotalPages = Math.max(1, Math.ceil(list.length / size))
         if (list.length === 0 && (tab === 'all' || t === 'fav')) return null
-        const page = Math.min(pages[t], totalPages)
+        const favPage = Math.min(pages[t], favTotalPages)
         const slice = pageSlice(list, t)
         const label = t === 'app' ? 'Apps' : t === 'link' ? 'Links' : 'Favorites'
-        const tree = t === 'fav' ? [] : (q ? pruneEmpty(buildTree(folders, slice)) : buildTree(folders, slice))
+        const tree = t === 'fav' ? [] : pruneTree(buildTree(folders, list), !q && t === sections[0], foldersWithItems)
         return (
           <section className="lib-section" key={t}>
             <div className="lib-section-head">
@@ -855,15 +826,17 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
                     </button>
                   ))}
                 </div>
-                <div className="pagenav">
-                  <button disabled={page <= 1} onClick={() => setPages(prev => ({ ...prev, [t]: page - 1 }))} aria-label="Previous page">
-                    <Icon name="chevronLeft" size={14} />
-                  </button>
-                  <span>{page} / {totalPages}</span>
-                  <button disabled={page >= totalPages} onClick={() => setPages(prev => ({ ...prev, [t]: page + 1 }))} aria-label="Next page">
-                    <Icon name="chevron" size={14} />
-                  </button>
-                </div>
+                {t === 'fav' && (
+                  <div className="pagenav">
+                    <button disabled={favPage <= 1} onClick={() => setPages(prev => ({ ...prev, [t]: favPage - 1 }))} aria-label="Previous page">
+                      <Icon name="chevronLeft" size={14} />
+                    </button>
+                    <span>{favPage} / {favTotalPages}</span>
+                    <button disabled={favPage >= favTotalPages} onClick={() => setPages(prev => ({ ...prev, [t]: favPage + 1 }))} aria-label="Next page">
+                      <Icon name="chevron" size={14} />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -873,7 +846,7 @@ export function Library({ items, folders, onFoldersChange, onMoveItems, onToast,
               <div className="grid">
                 {slice.map((it, i) => renderCard(it, i))}
               </div>
-            ) : tree.map((node, i) => renderNode(node, 0, i, `${t}-${node.folder.id}`))}
+            ) : tree.map((node, i) => renderNode(node, 0, i, `${t}-${node.folder.id}`, t))}
           </section>
         )
       })}

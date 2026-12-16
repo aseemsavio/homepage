@@ -1324,3 +1324,4 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
 @media (hover: none) {
   .folder-tools { opacity: 1; }
 }
+.folder-pager { justify-content: flex-end; margin: 0 0 8px; }

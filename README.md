@@ -38,7 +38,7 @@ Open button. Hovering a card shows a server-fetched OpenGraph thumbnail of the
 primary link. Private and loopback ranges are blocked by default, so the
 browser never talks to third-party sites. The library also has All, Apps,
 Links, and Favorites tabs, collapsible nested folders (path create, drag to
-reorder/nest, icons and colors, pinning, bulk item move), pagination, and keyboard
+reorder/nest, icons and colors, pinning, drag items between folders), pagination, and keyboard
 navigation.
 
 ![Item detail, dark](docs/assets/detail-dark.png)
