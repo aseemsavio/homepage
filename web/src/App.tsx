@@ -155,20 +155,26 @@ export default function App() {
       .catch(() => {})
   }
 
+  const markReadOnOpen = (it: Item) => {
+    if (!user?.settings?.mark_read_on_open || !it.is_unread) return
+    setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_unread: false } : x))
+    api.update(it.id, { is_unread: false })
+      .then(r => setItems(prev => prev.map(x => x.id === it.id ? r.item : x)))
+      .catch(() => { load() })
+  }
+
   const openItem = (it: Item, link?: ItemLink) => {
     const chosen = link || it.links[0]
     if (!chosen) { setEditItem(it); return }
     window.open(chosen.url, '_blank', 'noopener')
     remember(it, chosen)
-    if (user?.settings?.mark_read_on_open && it.is_unread) {
-      setItems(prev => prev.map(x => x.id === it.id ? { ...x, is_unread: false } : x))
-      api.update(it.id, { is_unread: false })
-        .then(r => setItems(prev => prev.map(x => x.id === it.id ? r.item : x)))
-        .catch(() => { load() })
-    }
+    markReadOnOpen(it)
   }
 
-  const recordLink = (it: Item, link: ItemLink) => { remember(it, link) }
+  const recordLink = (it: Item, link: ItemLink) => {
+    remember(it, link)
+    markReadOnOpen(it)
+  }
 
   const copyItem = (it: Item) => {
     const url = it.links[0]?.url

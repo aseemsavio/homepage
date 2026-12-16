@@ -75,8 +75,9 @@ either flag. `PATCH /api/items/{id}` toggles them. List and search filters use
 the same contract: `archived` absent or `false` excludes archived items,
 `archived=true` returns only archived; `unread` absent returns both,
 `unread=true` returns unread only, `unread=false` returns read only. Recents are
-unchanged. `GET/PATCH /api/me` expose `settings.mark_read_on_open`; when enabled
-the UI marks an unread item read when its primary link is opened. MCP mirrors
+unchanged. `GET/PATCH /api/me` expose `settings.mark_read_on_open` (default true);
+when enabled the UI marks an unread item read when its primary link is opened
+from a card or the item sheet. MCP mirrors
 the fields, filters and update flags on `list_items`, `search_items`,
 `create_item`, `quick_create` and `update_item`.
 

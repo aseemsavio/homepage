@@ -1583,7 +1583,7 @@ pub async fn h_me(
             None,
             auth.is_admin,
             auth.is_admin && imp_enabled,
-            false,
+            true,
         ),
     };
     Json(
