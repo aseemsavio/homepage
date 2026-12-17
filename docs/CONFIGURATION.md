@@ -34,12 +34,11 @@ production. Production startup rejects placeholder `SESSION_SECRET` and
 | Variable | Default | Purpose |
 |---|---|---|
 | `SESSION_SECRET` | falls back to `OIDC_CLIENT_SECRET`, then a dev placeholder | Signs session cookies and bridge JWTs. Set a long random value (>= 16 chars, use `openssl rand -hex 32`) in production |
-| `SESSION_TTL_HOURS` | `24` | Browser session lifetime in hours. Sets both the session JWT expiration and cookie `Max-Age`. Must be a positive integer; invalid or zero values fail startup |
 | `COOKIE_SECURE` | `true` when `PUBLIC_ORIGIN` is HTTPS, else `false` | `Secure` cookie flag. When true, cookies use the `__Host-` prefix. HTTPS + `false` fails startup |
 | `ADMIN_EMAILS` | *(none)* | Comma-separated admin emails (case-insensitive) |
 | `IMPERSONATION_ENABLED` | `false` | Opt in to admin impersonation (`X-Impersonate-*` headers and the Impersonate controls on the `/admin` Users page). When false it is disabled for everyone and headers are ignored; admins can still see users and basic user details |
 
-Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, with `Max-Age` matching `SESSION_TTL_HOURS` (default 24h).
+Session cookies are always `HttpOnly; SameSite=Lax; Path=/` and valid for 30 days.
 
 ## OAuth bridge (MCP clients)
 

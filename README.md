@@ -173,7 +173,6 @@ Everything is configured through environment variables. Full notes are in
 | Variable | Default | Purpose |
 |---|---|---|
 | `SESSION_SECRET` | falls back to `OIDC_CLIENT_SECRET`, then a dev placeholder | Signs session cookies and bridge tokens. Use a long random value (`openssl rand -hex 32`) |
-| `SESSION_TTL_HOURS` | `24` | Browser session lifetime in hours. Sets both the session JWT expiration and cookie `Max-Age`. Must be a positive integer |
 | `COOKIE_SECURE` | `true` on HTTPS origins | Secure cookie flag. HTTPS with `false` fails startup |
 | `ADMIN_EMAILS` | none | Admin emails, comma separated, case insensitive |
 | `IMPERSONATION_ENABLED` | `false` | Enables admin impersonation and its audit trail |
