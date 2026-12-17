@@ -220,12 +220,15 @@ pub fn prefixed_cookie_name(config: &Config, base: &str) -> String {
     }
 }
 
-/// Browser session lifetime: 30 days. Used by both the JWT and the cookie so they agree.
-pub const SESSION_TTL_DAYS: i64 = 30;
+/// Session lifetime in seconds, used by both the JWT and the cookie so they always agree.
+pub fn session_ttl_seconds(config: &Config) -> i64 {
+    let hours = config.session_ttl_hours.clamp(1, (i64::MAX / 3600) as u64) as i64;
+    hours * 3600
+}
 
 pub fn issue_session(config: &Config, user_id: Uuid, sub: &str, email: &str) -> String {
     let exp =
-        (time::OffsetDateTime::now_utc().unix_timestamp() + SESSION_TTL_DAYS * 86_400) as usize;
+        (time::OffsetDateTime::now_utc().unix_timestamp() + session_ttl_seconds(config)) as usize;
     let claims = SessionClaims {
         sub: sub.to_string(),
         email: email.to_string(),
@@ -267,7 +270,9 @@ pub fn session_cookie(config: &Config, token: &str) -> String {
     if config.cookie_secure {
         c.set_secure(true);
     }
-    c.set_max_age(cookie::time::Duration::days(SESSION_TTL_DAYS));
+    c.set_max_age(cookie::time::Duration::seconds(session_ttl_seconds(
+        config,
+    )));
     c.to_string()
 }
 pub fn clear_cookies(config: &Config) -> Vec<String> {
@@ -499,20 +504,43 @@ mod tests {
         assert_eq!(session_cookie_name(&c), "linq_session");
     }
     #[test]
-    fn session_lifetime_is_30_days() {
-        let c = crate::config::Config::from_env();
+    fn session_ttl_applies_to_jwt_and_cookie() {
+        let mut c = crate::config::Config::from_env();
+        c.session_ttl_hours = 168;
         let user_id = Uuid::new_v4();
         let before = time::OffsetDateTime::now_utc().unix_timestamp();
         let token = issue_session(&c, user_id, "sub-1", "u@example.com");
         let after = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let claims = parse_session(&c, &token).expect("session parses");
-        let expected = SESSION_TTL_DAYS * 86_400;
+        let expected = 168 * 3600;
         assert!(
             claims.exp as i64 >= before + expected && claims.exp as i64 <= after + expected,
             "exp={} expected around {}",
             claims.exp,
             before + expected
+        );
+        let cookie = session_cookie(&c, &token);
+        assert!(
+            cookie.contains(&format!("Max-Age={}", expected)),
+            "{}",
+            cookie
+        );
+    }
+    #[test]
+    fn default_session_ttl_is_30_days() {
+        let mut c = crate::config::Config::from_env();
+        c.session_ttl_hours = 30 * 24;
+        assert_eq!(session_ttl_seconds(&c), 30 * 86_400);
+        let user_id = Uuid::new_v4();
+        let before = time::OffsetDateTime::now_utc().unix_timestamp();
+        let token = issue_session(&c, user_id, "sub-2", "u@example.com");
+        let claims = parse_session(&c, &token).expect("session parses");
+        let expected = 30 * 86_400;
+        assert!(
+            claims.exp as i64 >= before + expected && claims.exp as i64 <= before + expected + 5,
+            "exp={}",
+            claims.exp
         );
         let cookie = session_cookie(&c, &token);
         assert!(cookie.contains("Max-Age=2592000"), "{}", cookie);
