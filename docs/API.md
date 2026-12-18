@@ -8,6 +8,7 @@ Same auth everywhere: OIDC cookie session for the web UI, Bearer tokens
 ```
 GET    /api/me                                   # current/effective user, impersonation state, settings.mark_read_on_open
 PATCH  /api/me                                   {mark_read_on_open: bool}
+POST   /api/extension/connect                     # Safari extension login (cookie session only): returns {token, expires_at, user:{id,email,display_name}} (Cache-Control: no-store)
 GET    /api/users?q=                             # admin only (403 otherwise); basic user info + counts
 GET    /api/items?folder=&type=app|link&tag=&favorite=&unread=&archived=&reading_list=
 GET    /api/version                               # running build: {version, repo, git_sha?}
@@ -64,6 +65,16 @@ this from the UI with a banner and Exit. When off, impersonation headers are
 ignored, `/api/me` reports `can_impersonate: false`, and the UI hides
 impersonation controls while admins can still browse `/api/users` and view
 basic user information. Non-admins get `403`.
+
+## Safari extension
+
+The Safari Web Extension in [`extensions/safari/`](../extensions/safari/) saves
+links only: a toolbar popup (also opened by the keyboard shortcut) with the
+active tab's title and URL prefilled, folder autocomplete and tag chips. It
+signs in through the browser at `/extension/connect`, stores the Bearer token
+in extension storage, and calls `POST /api/items/quick`. It has no search or
+library browsing. Mutating API calls from an extension origin are accepted only
+when they carry a Bearer token; web-page CSRF protection is unchanged.
 
 ## MCP (`POST /mcp`, Streamable HTTP)
 

@@ -146,16 +146,7 @@ async fn authenticate(
     // 1) Bearer token: try bridge JWT then Zitadel
     if let Some(tok) = auth::get_bearer(headers) {
         // bridge token (HS256 linq iss, aud must be PUBLIC_ORIGIN)
-        let mut bv = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
-        bv.set_issuer(&["linq", "homepage"]); // legacy "homepage" iss accepted for pre-rename tokens
-        bv.set_audience(&[cfg.public_origin.as_str()]);
-        bv.validate_aud = true;
-        bv.validate_exp = true;
-        let bridge_res = jsonwebtoken::decode::<serde_json::Value>(
-            &tok,
-            &jsonwebtoken::DecodingKey::from_secret(cfg.session_secret.as_bytes()),
-            &bv,
-        );
+        let bridge_res = auth::decode_bridge_token(cfg, &tok);
         if let Err(e) = &bridge_res {
             if matches!(e.kind(), jsonwebtoken::errors::ErrorKind::InvalidAudience) {
                 state
@@ -163,8 +154,7 @@ async fn authenticate(
                     .inc("auth_failures_total", &[("reason", "audience_mismatch")]);
             }
         }
-        if let Ok(decoded) = bridge_res {
-            let c = &decoded.claims;
+        if let Ok(c) = bridge_res {
             let sub = c
                 .get("sub")
                 .and_then(|v| v.as_str())
@@ -186,6 +176,8 @@ async fn authenticate(
                 })
                 .unwrap_or(uuid::Uuid::nil());
             let eff = apply_impersonation(state, user_id, &sub, &email, None, headers).await;
+            let mut eff = eff;
+            eff.via = "bearer".into();
             return Ok(eff);
         }
         // Zitadel / generic OIDC access or id token
@@ -1784,6 +1776,66 @@ fn parse_cookies(headers: &HeaderMap) -> HashMap<String, String> {
     m
 }
 
+/// Extension origins always carry an opaque extension id, e.g.
+/// `safari-web-extension://<uuid>` or `chrome-extension://<id>`.
+fn is_extension_origin(origin: &str) -> bool {
+    const PREFIXES: [&str; 3] = [
+        "safari-web-extension://",
+        "chrome-extension://",
+        "moz-extension://",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        origin.strip_prefix(prefix).is_some_and(|id| {
+            !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    })
+}
+
+/// Validate the method and headers an extension CORS preflight asks for.
+fn extension_preflight_allowed(method: Option<&str>, headers: Option<&str>) -> bool {
+    let method = method.unwrap_or("").trim().to_ascii_uppercase();
+    if !matches!(method.as_str(), "GET" | "POST" | "PATCH" | "DELETE") {
+        return false;
+    }
+    match headers {
+        None => true,
+        Some(raw) => raw
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .all(|h| matches!(h.as_str(), "authorization" | "content-type" | "accept")),
+    }
+}
+
+/// Origin validation for mutating `/api` requests. Browser pages must match
+/// PUBLIC_ORIGIN or the request Host. Extension pages send their own origin
+/// (`safari-web-extension://<uuid>` and the Chromium equivalents); those are
+/// accepted only when the request authenticates with a Bearer token, which a
+/// cross-origin web page cannot attach without a CORS preflight that linq
+/// never grants to web origins. `Origin: null` stays rejected.
+fn mutating_api_origin_allowed(
+    origin: &str,
+    host_header: &str,
+    public_origin: &str,
+    has_bearer: bool,
+) -> bool {
+    let origin_trim = origin.trim().trim_end_matches('/');
+    let origin_authority = origin_trim
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or(""))
+        .unwrap_or("");
+    if origin_trim == public_origin.trim_end_matches('/') {
+        return true;
+    }
+    if !origin_authority.is_empty() && origin_authority.eq_ignore_ascii_case(host_header) {
+        return true;
+    }
+    if has_bearer && is_extension_origin(origin_trim) {
+        return true;
+    }
+    false
+}
+
 // ---------------- observability / request protection ----------------
 fn rand_hex(bytes: usize) -> String {
     use rand::RngCore;
@@ -1836,23 +1888,71 @@ async fn observability_middleware(
         .extensions()
         .get::<MatchedPath>()
         .map(|m| m.as_str().to_string());
+    let request_origin = req
+        .headers()
+        .get("origin")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string());
+    let has_bearer = auth::get_bearer(req.headers()).is_some();
+
+    // Safari can preflight extension API calls even with a granted host
+    // permission. Answer only validated extension origins and only for the
+    // methods/headers the extension needs; web-origin preflights still fail.
+    if method == "OPTIONS" && path.starts_with("/api/") {
+        if let Some(origin) = request_origin.as_deref() {
+            if is_extension_origin(origin) {
+                let req_method = req
+                    .headers()
+                    .get("access-control-request-method")
+                    .and_then(|v| v.to_str().ok());
+                let req_headers = req
+                    .headers()
+                    .get("access-control-request-headers")
+                    .and_then(|v| v.to_str().ok());
+                if !extension_preflight_allowed(req_method, req_headers) {
+                    let mut resp = (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({"error":"forbidden","error_description":"preflight not allowed"})),
+                    )
+                        .into_response();
+                    apply_security_headers(&mut resp, &state, req_is_https);
+                    return resp;
+                }
+                let mut resp = StatusCode::NO_CONTENT.into_response();
+                let h = resp.headers_mut();
+                if let Ok(v) = HeaderValue::from_str(origin) {
+                    h.insert("Access-Control-Allow-Origin", v);
+                }
+                h.insert(
+                    "Access-Control-Allow-Methods",
+                    HeaderValue::from_static("GET, POST, PATCH, DELETE"),
+                );
+                h.insert(
+                    "Access-Control-Allow-Headers",
+                    HeaderValue::from_static("Authorization, Content-Type, Accept"),
+                );
+                h.insert("Access-Control-Max-Age", HeaderValue::from_static("600"));
+                h.insert("Vary", HeaderValue::from_static("Origin"));
+                apply_security_headers(&mut resp, &state, req_is_https);
+                return resp;
+            }
+        }
+    }
 
     // Origin validation for mutating /api requests (absent Origin = non-browser client, allowed)
     if is_mutating && path.starts_with("/api/") {
-        if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
-            let origin_trim = origin.trim().trim_end_matches('/');
+        if let Some(origin) = request_origin.as_deref() {
             let host_hdr = req
                 .headers()
                 .get("host")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            let origin_authority = origin_trim
-                .split_once("://")
-                .map(|(_, rest)| rest.split('/').next().unwrap_or(""))
-                .unwrap_or("");
-            let allowed = origin_trim == state.config.public_origin.trim_end_matches('/')
-                || (!origin_authority.is_empty()
-                    && origin_authority.eq_ignore_ascii_case(host_hdr));
+            let allowed = mutating_api_origin_allowed(
+                origin,
+                host_hdr,
+                &state.config.public_origin,
+                has_bearer,
+            );
             if !allowed {
                 let mut resp = (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"forbidden","error_description":"origin not allowed"}))).into_response();
                 apply_security_headers(&mut resp, &state, req_is_https);
@@ -1978,6 +2078,19 @@ async fn observability_middleware(
     let mut resp = resp;
     if let Ok(v) = HeaderValue::from_str(&request_id) {
         resp.headers_mut().insert("X-Request-Id", v);
+    }
+    // Extension pages need the response exposed to read their Bearer-auth API
+    // calls; only validated extension origins that authenticated get it.
+    if has_bearer && path.starts_with("/api/") {
+        if let Some(origin) = request_origin.as_deref() {
+            if is_extension_origin(origin) {
+                if let Ok(v) = HeaderValue::from_str(origin) {
+                    resp.headers_mut().insert("Access-Control-Allow-Origin", v);
+                    resp.headers_mut()
+                        .append("Vary", HeaderValue::from_static("Origin"));
+                }
+            }
+        }
     }
     apply_security_headers(&mut resp, &state, req_is_https);
     resp
@@ -2217,6 +2330,7 @@ async fn main() {
         .route("/.well-known/oauth-authorization-server", get(h_wk_auth_server))
         .route("/.well-known/openid-configuration", get(h_wk_openid))
         .route("/api/me", get(api::h_me).patch(api::h_update_me))
+        .route("/api/extension/connect", post(api::h_extension_connect))
         .route("/api/users", get(api::h_users))
         .route("/api/items", get(api::h_list_items).post(api::h_create_item))
         .route("/api/items/quick", post(api::h_quick_create))
@@ -2368,6 +2482,109 @@ mod tests {
             &allowed
         ));
         assert!(!redirect_uri_allowed("not a uri", &none));
+    }
+    #[test]
+    fn mutating_origin_rules_allow_extension_bearer_only() {
+        let public = "https://linq.example.com";
+        // Same-origin browser requests
+        assert!(mutating_api_origin_allowed(
+            public,
+            "linq.example.com",
+            public,
+            false
+        ));
+        assert!(mutating_api_origin_allowed(
+            "https://internal",
+            "internal",
+            public,
+            false
+        ));
+        // Cross-site pages are rejected
+        assert!(!mutating_api_origin_allowed(
+            "https://evil.example.com",
+            "linq.example.com",
+            public,
+            false
+        ));
+        // Extension origins are accepted only alongside a Bearer token
+        assert!(mutating_api_origin_allowed(
+            "safari-web-extension://abc",
+            "linq.example.com",
+            public,
+            true
+        ));
+        assert!(mutating_api_origin_allowed(
+            "chrome-extension://abc",
+            "linq.example.com",
+            public,
+            true
+        ));
+        assert!(mutating_api_origin_allowed(
+            "moz-extension://abc",
+            "linq.example.com",
+            public,
+            true
+        ));
+        // Opaque/sandboxed origins stay rejected even with a Bearer token.
+        assert!(!mutating_api_origin_allowed(
+            "null",
+            "linq.example.com",
+            public,
+            true
+        ));
+        assert!(!mutating_api_origin_allowed(
+            "safari-web-extension://abc",
+            "linq.example.com",
+            public,
+            false
+        ));
+        assert!(!mutating_api_origin_allowed(
+            "null",
+            "linq.example.com",
+            public,
+            false
+        ));
+        assert!(!mutating_api_origin_allowed(
+            "https://evil.example.com",
+            "linq.example.com",
+            public,
+            true
+        ));
+        // Extension ids cannot smuggle a path or arbitrary suffix.
+        assert!(!mutating_api_origin_allowed(
+            "safari-web-extension://abc/path",
+            "linq.example.com",
+            public,
+            true
+        ));
+        assert!(!mutating_api_origin_allowed(
+            "safari-web-extension://",
+            "linq.example.com",
+            public,
+            true
+        ));
+    }
+    #[test]
+    fn extension_origin_and_preflight_rules() {
+        assert!(is_extension_origin(
+            "safari-web-extension://e0b5d7c7-c079-484b-8825-44d261383cb6"
+        ));
+        assert!(is_extension_origin("chrome-extension://abcdef"));
+        assert!(is_extension_origin("moz-extension://abc-123"));
+        assert!(!is_extension_origin("safari-web-extension://abc/"));
+        assert!(!is_extension_origin("https://linq.example.com"));
+        assert!(!is_extension_origin("null"));
+        assert!(extension_preflight_allowed(
+            Some("POST"),
+            Some("authorization, content-type")
+        ));
+        assert!(extension_preflight_allowed(Some("DELETE"), None));
+        assert!(!extension_preflight_allowed(Some("PUT"), None));
+        assert!(!extension_preflight_allowed(None, None));
+        assert!(!extension_preflight_allowed(
+            Some("POST"),
+            Some("authorization, x-evil")
+        ));
     }
     #[test]
     fn csrf_compare() {

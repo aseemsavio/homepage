@@ -130,6 +130,79 @@ def main():
                       {"Origin": "https://evil.example.com"})
     check("foreign Origin 403", st == 403, str(st))
 
+    # Safari extension auth: mint a stateless Bearer token with session TTL.
+    st, hdrs, ext1 = c.json("POST", "/api/extension/connect")
+    ext_token = ext1.get("token", "")
+    check("extension connect mints bearer token",
+          st == 200 and ext_token.count(".") == 2 and bool(ext1.get("expires_at"))
+          and ext1.get("user", {}).get("email") == "dev@localhost",
+          json.dumps(ext1)[:200])
+    check("extension connect response no-store", hdrs.get("Cache-Control") == "no-store", str(hdrs.get("Cache-Control")))
+    claims = {}
+    try:
+        part = ext_token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except Exception:
+        pass
+    check("extension token claims are origin-bound with session expiry",
+          claims.get("iss") == "linq" and claims.get("aud") == BASE
+          and bool(claims.get("user_id")) and int(claims.get("exp", 0)) > time.time(),
+          json.dumps(claims)[:200])
+
+    # Safari extension CORS: preflight and response headers are extension-only.
+    ext_origin = "safari-web-extension://e0b5d7c7-c079-484b-8825-44d261383cb6"
+    st, eh, _ = c.req("OPTIONS", "/api/items/quick", headers={
+        "Origin": ext_origin,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization, content-type",
+    })
+    check("extension preflight 204 with CORS headers",
+          st == 204 and eh.get("Access-Control-Allow-Origin") == ext_origin
+          and "POST" in eh.get("Access-Control-Allow-Methods", "")
+          and "Authorization" in eh.get("Access-Control-Allow-Headers", "")
+          and "Origin" in eh.get("Vary", ""),
+          f"{st} {eh.get('Access-Control-Allow-Origin')}")
+    st, _, _ = c.req("OPTIONS", "/api/items/quick", headers={
+        "Origin": ext_origin, "Access-Control-Request-Method": "PUT",
+    })
+    check("extension preflight rejects unsupported method", st == 403, str(st))
+    st, _, _ = c.req("OPTIONS", "/api/items/quick", headers={
+        "Origin": ext_origin,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization, x-evil",
+    })
+    check("extension preflight rejects unexpected headers", st == 403, str(st))
+    st, eh, _ = c.req("OPTIONS", "/api/items/quick", headers={
+        "Origin": "https://evil.example.com",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization, content-type",
+    })
+    check("web origin preflight receives no CORS grant",
+          st != 204 and not eh.get("Access-Control-Allow-Origin"), str(st))
+    st, eh, _ = c.json("GET", "/api/autocomplete?kind=tag&q=smoke", headers={
+        "Origin": ext_origin, "Authorization": f"Bearer {ext_token}",
+    })
+    check("extension bearer response exposes CORS for extension origin",
+          st == 200 and eh.get("Access-Control-Allow-Origin") == ext_origin,
+          f"{st} {eh.get('Access-Control-Allow-Origin')}")
+    st, eh, _ = c.json("GET", "/api/autocomplete?kind=tag&q=smoke", headers={"Origin": ext_origin})
+    check("extension response without bearer has no CORS grant",
+          st == 200 and not eh.get("Access-Control-Allow-Origin"), str(eh.get("Access-Control-Allow-Origin")))
+    st, _, _ = c.json("POST", "/api/items",
+                      {"title": "ext no bearer", "url": "https://ext-nobearer.example.com"},
+                      {"Origin": ext_origin})
+    check("extension mutating API requires bearer", st == 403, str(st))
+    st, _, _ = c.json("POST", "/api/items",
+                      {"title": "null origin", "url": "https://null-origin.example.com"},
+                      {"Origin": "null", "Authorization": f"Bearer {ext_token}"})
+    check("null origin rejected even with bearer", st == 403, str(st))
+    ext_url = f"https://ext-{uuid.uuid4().hex[:6]}.example.com/app"
+    st, _, ext_item = c.json("POST", "/api/items/quick",
+                             {"url": ext_url, "title": "Extension Smoke"},
+                             {"Origin": ext_origin, "Authorization": f"Bearer {ext_token}"})
+    check("extension mutating API accepts extension origin with bearer",
+          st in (200, 201) and bool(ext_item.get("item")), json.dumps(ext_item)[:160])
+
     # API: create with IP normalization + folder/tag creation
     folder_name = f"SmokeFolder-{uuid.uuid4().hex[:6]}"
     tag_name = f"smoke-{uuid.uuid4().hex[:6]}"

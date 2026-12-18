@@ -47,6 +47,18 @@ Notes:
 - `DISABLE_AUTH=true` creates a local dev user and is for smoke tests only.
   It is the only auth bypass. Never enable it in production.
 
+## Safari extension tokens
+
+The Safari extension signs in through the same browser login at
+`/extension/connect`. `POST /api/extension/connect` (cookie session only)
+mints a stateless HS256 JWT signed with `SESSION_SECRET`, bound to
+`PUBLIC_ORIGIN` and the authenticated account, with the same lifetime as the
+browser session (`SESSION_TTL_HOURS`, default 30 days). Browser-extension
+origins are accepted for CORS and mutating requests only when they send a
+Bearer token. See
+[CONFIGURATION.md](CONFIGURATION.md#safari-extension-tokens) and
+[API.md](API.md#safari-extension).
+
 ## MCP OAuth bridge (`/oauth/*`)
 
 Discovery (`/.well-known/oauth-protected-resource`) advertises the bridge

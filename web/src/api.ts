@@ -6,6 +6,11 @@ export type User = { id: string; sub: string; effective_id: string; email: strin
 export type AdminUser = { id: string; oidc_sub: string; email: string; display_name: string | null; avatar_url: string | null; is_admin: boolean; can_impersonate: boolean; created_at: string; last_seen_at: string | null; item_count: number; link_count: number }
 export type RecentEntry = { item: Item; link_id: string; access_count?: number }
 export type RecentGroups = { frequent: RecentEntry[]; recent: RecentEntry[]; count: number }
+export type ExtensionConnectResponse = {
+  token: string
+  expires_at: string
+  user: { id: string; email: string; display_name: string | null }
+}
 export type ImportSummary = {
   id: string
   format: string
@@ -81,6 +86,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   me: () => req<{user: User}>('/api/me'),
   updateMe: (body: { mark_read_on_open: boolean }) => req<{user: User}>('/api/me', { method: 'PATCH', body: JSON.stringify(body) }),
+  extensionConnect: () => req<ExtensionConnectResponse>('/api/extension/connect', { method: 'POST' }),
   items: (q?: string) => req<{items: Item[]; count: number}>(`/api/items${q ? '?' + q : ''}`),
   getItem: (id: string) => req<{item: Item}>(`/api/items/${id}`),
   create: (body: any) => req<{item: Item}>('/api/items', { method: 'POST', body: JSON.stringify(body) }),

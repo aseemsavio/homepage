@@ -1,8 +1,10 @@
 name: CI/CD
 
-# Fast path: each architecture builds natively and in parallel (no QEMU).
-# Two jobs only: build (matrix: amd64 + arm64) and publish (merge + release).
-# Every master merge cuts the next patch release: 0.0.1, 0.0.2, ...
+# Path-scoped checks (extension, frontend, backend) run only for their files;
+# full image builds run only when app source changed (workflow_dispatch runs all).
+# Each architecture builds natively and in parallel (no QEMU).
+# Image jobs: build (matrix: amd64 + arm64) and publish (merge + release).
+# Every app-changing master merge cuts the next patch release: 0.0.1, 0.0.2, ...
 
 on:
   pull_request:
@@ -28,8 +30,102 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      extension: ${{ steps.filter.outputs.extension }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # paths-filter reads the push base locally; the repo is small.
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            extension:
+              - 'extensions/safari/**'
+            frontend:
+              - 'web/**'
+            backend:
+              - 'src/**'
+              - 'migrations/**'
+              - 'tests/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'Dockerfile'
+              - '.dockerignore'
+
+  extension:
+    name: Safari extension
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.extension == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate extension
+        run: node extensions/safari/scripts/validate.mjs
+      - name: Build Safari extension wrapper
+        run: extensions/safari/scripts/generate-xcode.sh --build
+
+  frontend:
+    name: Frontend
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Build SPA
+        working-directory: web
+        run: npm run build
+
+  backend:
+    name: Backend
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Create embedded web assets placeholder
+        run: |
+          mkdir -p web/dist
+          printf '<!doctype html><title>linq</title>\n' > web/dist/index.html
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test
+
   build:
     name: Build ${{ matrix.arch }}
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.backend == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
@@ -163,7 +259,7 @@ jobs:
 
   publish:
     name: Publish + release
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && needs.build.result == 'success'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

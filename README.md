@@ -63,6 +63,15 @@ descriptions, read/archive state and timestamps, and optional archived items.
 See [docs/API.md](docs/API.md) and [docs/PRODUCTION.md](docs/PRODUCTION.md)
 for formats, limits and backup/restore steps.
 
+## Safari extension
+
+A minimal Safari Web Extension lives in
+[`extensions/safari/`](extensions/safari/). Clicking the toolbar button or
+pressing `Option+Shift+L` opens a save dialog prefilled with the active tab's
+title and URL, with folder and tag autocomplete. It only saves links and uses
+your normal linq browser login, with no search or library browsing. Build and
+install steps are in [extensions/safari/README.md](extensions/safari/README.md).
+
 ## AI agents and MCP
 
 linq exposes a Streamable HTTP MCP server at `/mcp`. Agents work against the
@@ -173,6 +182,7 @@ Everything is configured through environment variables. Full notes are in
 | Variable | Default | Purpose |
 |---|---|---|
 | `SESSION_SECRET` | falls back to `OIDC_CLIENT_SECRET`, then a dev placeholder | Signs session cookies and bridge tokens. Use a long random value (`openssl rand -hex 32`) |
+| `SESSION_TTL_HOURS` | `720` (30 days) | Browser session lifetime in hours. Sets both the session JWT expiration and cookie `Max-Age`. Must be a positive integer |
 | `COOKIE_SECURE` | `true` on HTTPS origins | Secure cookie flag. HTTPS with `false` fails startup |
 | `ADMIN_EMAILS` | none | Admin emails, comma separated, case insensitive |
 | `IMPERSONATION_ENABLED` | `false` | Enables admin impersonation and its audit trail |

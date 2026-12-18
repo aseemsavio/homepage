@@ -157,7 +157,10 @@ OTEL_TRACES_SAMPLER=parentbased_always_on
 There is no in-process rate limiting: linq is stateless and scales
 horizontally, so enforce any rate limits at your edge/reverse proxy.
 Mutating `/api` requests with a foreign `Origin` get `403`; absent
-`Origin` (non-browser clients) is allowed. No CORS headers are sent.
+`Origin` (non-browser clients) is allowed. CORS headers are returned only to
+Bearer-authenticated requests from browser-extension origins, and extension
+preflights allow only the methods and headers the Safari extension uses. No
+web-origin CORS is granted, and `Origin: null` is rejected.
 
 Link previews are fetched on card hover (desktop pointers only, never on page
 load, never on touch) and cached per link, so they are treated as SSRF surface: loopback, RFC1918, IPv6

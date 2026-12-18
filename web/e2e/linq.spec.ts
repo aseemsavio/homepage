@@ -436,7 +436,10 @@ test('nested folders: drag item and drag folder in the library tree', async ({ p
   await expect(page.getByLabel(`Folder actions for ${srcName}`).first()).toBeVisible();
   const srcLine = page.getByLabel(`Folder actions for ${srcName}`).first().locator('xpath=ancestor::div[contains(@class,"folder-line")]');
   const dstLine2 = page.getByLabel(`Folder actions for ${dstName}`).first().locator('xpath=ancestor::div[contains(@class,"folder-line")]');
-  await srcLine.scrollIntoViewIfNeeded();
+  // Other tests leave many root folders above this one; center the pair so
+  // both drag endpoints stay inside the viewport together.
+  await srcLine.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await expect(dstLine2).toBeVisible();
   await srcLine.dragTo(dstLine2);
   await expect.poll(async () => {
     const all = await (await request.get(BASE + '/api/folders')).json();
@@ -540,6 +543,17 @@ test('read-later: mark read on open setting', async ({ page, request }) => {
   await expect.poll(async () => (await (await request.get(`${BASE}/api/items/${id}`)).json()).item.is_unread).toBe(false);
   await request.patch(BASE + '/api/me', { data: { mark_read_on_open: false } });
   await request.delete(`${BASE}/api/items/${id}`);
+});
+
+test('extension connect page hands off a token', async ({ page }) => {
+  const state = `e2e-state-${Date.now()}`;
+  await page.goto(`/extension/connect?state=${encodeURIComponent(state)}`);
+  await expect(page.getByRole('heading', { name: 'Extension connected' })).toBeVisible();
+  const token = page.locator('[data-linq-extension-token]');
+  await expect(token).toHaveAttribute('data-linq-extension-state', state);
+  await expect(token).toHaveAttribute('data-linq-extension-token', /^[\w-]+\.[\w-]+\.[\w-]+$/);
+  await expect(page.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0);
+  await expect(page.locator('.fab')).toHaveCount(0);
 });
 
 test.describe('real Zitadel login (opt-in)', () => {

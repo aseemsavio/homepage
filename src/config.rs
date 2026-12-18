@@ -26,6 +26,8 @@ pub struct Config {
     pub oidc_allow_unverified_email: bool,
     pub oauth_allowed_redirect_origins: Vec<String>,
     pub session_secret: String,
+    /// Browser session lifetime in hours. Applied to both JWT `exp` and cookie Max-Age.
+    pub session_ttl_hours: u64,
     pub public_origin: String,
     pub admin_emails: Vec<String>,
     pub disable_auth: bool,
@@ -66,6 +68,26 @@ fn env_parse<T: std::str::FromStr>(key: &str, default: T) -> T {
         .and_then(|v| v.trim().parse::<T>().ok())
         .unwrap_or(default)
 }
+fn parse_session_ttl_hours(raw: Option<&str>) -> Result<u64, String> {
+    const DEFAULT_HOURS: u64 = 30 * 24;
+    let Some(raw) = raw else {
+        return Ok(DEFAULT_HOURS);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_HOURS);
+    }
+    let hours: u64 = trimmed.parse().map_err(|_| {
+        format!("SESSION_TTL_HOURS must be a positive integer number of hours, got '{trimmed}'")
+    })?;
+    if hours == 0 {
+        return Err("SESSION_TTL_HOURS must be greater than 0".to_string());
+    }
+    if hours > (i64::MAX as u64 / 3600) {
+        return Err(format!("SESSION_TTL_HOURS is too large: {hours}"));
+    }
+    Ok(hours)
+}
 fn split_csv(v: &str) -> Vec<String> {
     v.split(',')
         .map(|s| s.trim().to_string())
@@ -81,6 +103,10 @@ impl Config {
         let cookie_secure = parse_bool("COOKIE_SECURE", is_https);
         let session_secret = env_nonempty("SESSION_SECRET")
             .unwrap_or_else(|| env_or("OIDC_CLIENT_SECRET", "linq-dev-session-secret-change-me"));
+        // Invalid values become 0 so validate_startup reports a clear error instead of
+        // silently falling back to the default lifetime.
+        let session_ttl_raw = env::var("SESSION_TTL_HOURS").ok();
+        let session_ttl_hours = parse_session_ttl_hours(session_ttl_raw.as_deref()).unwrap_or(0);
         let admin_roles_raw = env_or("OIDC_ADMIN_ROLES", "admin");
         let admin_roles: Vec<String> = split_csv(&admin_roles_raw);
         Self {
@@ -107,6 +133,7 @@ impl Config {
             .map(|s| s.trim_end_matches('/').to_string())
             .collect(),
             session_secret,
+            session_ttl_hours,
             public_origin,
             admin_emails: split_csv(&env_or("ADMIN_EMAILS", ""))
                 .iter()
@@ -136,6 +163,17 @@ impl Config {
     }
     /// Startup guards. Local development (http + DISABLE_AUTH or localhost) keeps a bypass.
     pub fn validate_startup(&self) -> Result<(), String> {
+        if self.session_ttl_hours == 0 {
+            return Err(
+                "SESSION_TTL_HOURS must be a positive integer number of hours (e.g. 720).".into(),
+            );
+        }
+        if self.session_ttl_hours > (i64::MAX as u64 / 3600) {
+            return Err(format!(
+                "SESSION_TTL_HOURS is too large: {}",
+                self.session_ttl_hours
+            ));
+        }
         if self.disable_auth {
             return Ok(());
         }
@@ -231,6 +269,7 @@ mod tests {
             oidc_allow_unverified_email: false,
             oauth_allowed_redirect_origins: vec![],
             session_secret: secret.into(),
+            session_ttl_hours: 30 * 24,
             public_origin: origin.into(),
             admin_emails: vec![],
             disable_auth: disable,
@@ -292,5 +331,58 @@ mod tests {
             c.allowed_audiences(),
             vec!["cid".to_string(), "api".to_string()]
         );
+    }
+    #[test]
+    fn session_ttl_defaults_to_30_days() {
+        assert_eq!(parse_session_ttl_hours(None).unwrap(), 30 * 24);
+        assert_eq!(parse_session_ttl_hours(Some("")).unwrap(), 30 * 24);
+        assert_eq!(parse_session_ttl_hours(Some("  ")).unwrap(), 30 * 24);
+    }
+    #[test]
+    fn session_ttl_accepts_custom_hours() {
+        assert_eq!(parse_session_ttl_hours(Some("168")).unwrap(), 168);
+        assert_eq!(parse_session_ttl_hours(Some(" 1 ")).unwrap(), 1);
+    }
+    #[test]
+    fn session_ttl_rejects_invalid_and_zero() {
+        for bad in ["0", "-1", "abc", "1.5", "24h", "99999999999999999999999"] {
+            assert!(
+                parse_session_ttl_hours(Some(bad)).is_err(),
+                "expected invalid TTL: {bad}"
+            );
+        }
+        let mut c = cfg_with("x", "http://localhost:3000", false, true);
+        c.session_ttl_hours = 0;
+        let err = c.validate_startup().unwrap_err();
+        assert!(err.contains("SESSION_TTL_HOURS"), "{}", err);
+    }
+    #[test]
+    fn session_ttl_from_env_and_rejects_bad_values() {
+        use std::sync::Mutex;
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = env::var("SESSION_TTL_HOURS").ok();
+
+        env::remove_var("SESSION_TTL_HOURS");
+        let c = Config::from_env();
+        assert_eq!(c.session_ttl_hours, 30 * 24);
+        assert!(c.validate_startup().is_ok());
+
+        env::set_var("SESSION_TTL_HOURS", "168");
+        let c = Config::from_env();
+        assert_eq!(c.session_ttl_hours, 168);
+        assert!(c.validate_startup().is_ok());
+
+        for bad in ["0", "-4", "nope"] {
+            env::set_var("SESSION_TTL_HOURS", bad);
+            let c = Config::from_env();
+            let err = c.validate_startup().unwrap_err();
+            assert!(err.contains("SESSION_TTL_HOURS"), "{}", err);
+        }
+
+        match previous {
+            Some(v) => env::set_var("SESSION_TTL_HOURS", v),
+            None => env::remove_var("SESSION_TTL_HOURS"),
+        }
     }
 }

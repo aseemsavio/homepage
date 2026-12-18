@@ -1024,6 +1024,33 @@ textarea.inp { height: auto; min-height: 70px; padding: 10px 13px; resize: verti
 .signin .btn.primary { height: 46px; padding: 0 30px; font-size: 12.5px; }
 .signin-foot { position: absolute; bottom: 16px; right: 16px; display: flex; gap: 4px; }
 
+/* ---------- extension connect ---------- */
+.ext-connect {
+  min-height: calc(100vh - var(--topbar));
+  min-height: calc(100dvh - var(--topbar));
+  display: grid; place-items: center; padding: 24px;
+  background: radial-gradient(640px circle at 50% 40%, var(--green-soft), transparent 60%), var(--bg);
+}
+.ext-connect-card {
+  width: min(420px, 100%);
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: 32px 26px 28px; text-align: center;
+  background: var(--elev); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--line);
+  animation: riseIn 0.35s var(--ease) both;
+}
+.ext-connect-mark {
+  width: 52px; height: 52px; margin-bottom: 4px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--surface); color: var(--ink-2);
+  box-shadow: 0 0 0 8px var(--green-soft);
+}
+.ext-connect-mark.on { background: var(--green); color: var(--green-ink); }
+.ext-connect-mark.bad { background: color-mix(in srgb, var(--danger) 18%, var(--surface)); color: var(--danger); }
+.ext-connect-card h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.ext-connect-card p { margin: 0 0 6px; color: var(--ink-2); font-size: 13.5px; line-height: 1.5; }
+.ext-connect-card .btn { height: 38px; padding: 0 22px; }
+
 /* ---------- toast ---------- */
 .toast {
   position: fixed; bottom: 22px; left: 50%; z-index: 90;

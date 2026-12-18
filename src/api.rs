@@ -1608,6 +1608,46 @@ pub async fn h_link_title(
     }
 }
 
+/// Mint a stateless Safari extension bearer token for the signed-in user.
+/// Only the browser session (cookie) may call this, so an extension token
+/// cannot mint another one. Tokens are owned by the authenticated account,
+/// never an impersonated user.
+pub async fn h_extension_connect(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+) -> impl IntoResponse {
+    if auth.via != "cookie" && auth.via != "dev" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "browser login required"})),
+        )
+            .into_response();
+    }
+    let owner = auth.user_id;
+    let issued =
+        crate::auth::issue_extension_token(&state.config, owner, &auth.oidc_sub, &auth.email);
+    let expires_at = time::OffsetDateTime::from_unix_timestamp(issued.expires_at)
+        .ok()
+        .and_then(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_default();
+    let mut resp = Json(serde_json::json!({
+        "token": issued.token,
+        "expires_at": expires_at,
+        "user": {
+            "id": owner,
+            "email": auth.email,
+            "display_name": auth.display_name,
+        },
+    }))
+    .into_response();
+    resp.headers_mut()
+        .insert("Cache-Control", HeaderValue::from_static("no-store"));
+    resp
+}
+
 pub async fn h_me(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,

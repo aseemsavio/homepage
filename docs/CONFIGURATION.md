@@ -34,11 +34,21 @@ production. Production startup rejects placeholder `SESSION_SECRET` and
 | Variable | Default | Purpose |
 |---|---|---|
 | `SESSION_SECRET` | falls back to `OIDC_CLIENT_SECRET`, then a dev placeholder | Signs session cookies and bridge JWTs. Set a long random value (>= 16 chars, use `openssl rand -hex 32`) in production |
+| `SESSION_TTL_HOURS` | `720` (30 days) | Browser session lifetime in hours. Sets session JWT expiration, cookie `Max-Age`, and Safari extension token lifetime. Must be a positive integer; invalid or zero values fail startup |
 | `COOKIE_SECURE` | `true` when `PUBLIC_ORIGIN` is HTTPS, else `false` | `Secure` cookie flag. When true, cookies use the `__Host-` prefix. HTTPS + `false` fails startup |
 | `ADMIN_EMAILS` | *(none)* | Comma-separated admin emails (case-insensitive) |
 | `IMPERSONATION_ENABLED` | `false` | Opt in to admin impersonation (`X-Impersonate-*` headers and the Impersonate controls on the `/admin` Users page). When false it is disabled for everyone and headers are ignored; admins can still see users and basic user details |
 
-Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, 24h.
+Session cookies are always `HttpOnly; SameSite=Lax; Path=/`, with `Max-Age` matching `SESSION_TTL_HOURS` (default 30 days).
+
+### Safari extension tokens
+
+The Safari extension signs in through the browser (`/auth/login`, or the existing
+session) and then calls `POST /api/extension/connect` from `/extension/connect`.
+That returns a stateless HS256 Bearer JWT signed with `SESSION_SECRET`, scoped
+to `PUBLIC_ORIGIN`, with the same lifetime as the browser session
+(`SESSION_TTL_HOURS`, default 30 days). Rotating `SESSION_SECRET` invalidates
+every outstanding token. Disconnecting in the extension clears its local copy.
 
 ## OAuth bridge (MCP clients)
 

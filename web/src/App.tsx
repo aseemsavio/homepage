@@ -6,6 +6,7 @@ import { SearchStage } from './Search'
 import { Library } from './Library'
 import { Admin } from './Admin'
 import { Settings } from './Settings'
+import { ConnectExtension } from './ConnectExtension'
 
 function useTheme() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -56,6 +57,8 @@ export default function App() {
   const [version, setVersion] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const toastTimer = useRef<number | undefined>(undefined)
+  const readOnOpenRef = useRef(false)
+  const readOnOpenQueue = useRef<Promise<void>>(Promise.resolve())
 
   const flash = (m: string) => {
     setToast(m); setToastOut(false)
@@ -122,8 +125,12 @@ export default function App() {
   }, [loadRecent, loadItems, loadFolders])
 
   useEffect(() => {
-    document.title = path.startsWith('/admin') ? 'Users' : path.startsWith('/settings') ? 'Settings' : path.startsWith('/library') ? 'Library' : 'linq'
+    document.title = path.startsWith('/extension/connect') ? 'Connect extension' : path.startsWith('/admin') ? 'Users' : path.startsWith('/settings') ? 'Settings' : path.startsWith('/library') ? 'Library' : 'linq'
   }, [path])
+
+  useEffect(() => {
+    readOnOpenRef.current = !!user?.settings?.mark_read_on_open
+  }, [user?.settings?.mark_read_on_open])
 
   useEffect(() => {
     if (!user) return
@@ -244,15 +251,25 @@ export default function App() {
     } catch { load() }
   }
 
-  const toggleReadOnOpen = async () => {
-    const cur = !!user?.settings?.mark_read_on_open
-    setUser(u => u ? { ...u, settings: { mark_read_on_open: !cur } } : u)
-    try {
-      const r = await api.updateMe({ mark_read_on_open: !cur })
-      setUser(r.user)
-    } catch {
-      setUser(u => u ? { ...u, settings: { mark_read_on_open: cur } } : u)
-    }
+  const toggleReadOnOpen = () => {
+    const next = !readOnOpenRef.current
+    readOnOpenRef.current = next
+    setUser(u => u ? { ...u, settings: { mark_read_on_open: next } } : u)
+    // Serialize writes so rapid toggles cannot land out of order.
+    readOnOpenQueue.current = readOnOpenQueue.current.then(async () => {
+      try {
+        const r = await api.updateMe({ mark_read_on_open: next })
+        if (readOnOpenRef.current === next) {
+          readOnOpenRef.current = !!r.user.settings?.mark_read_on_open
+          setUser(r.user)
+        }
+      } catch {
+        if (readOnOpenRef.current === next) {
+          readOnOpenRef.current = !next
+          setUser(u => u ? { ...u, settings: { mark_read_on_open: !next } } : u)
+        }
+      }
+    })
   }
 
   const moveItems = async (ids: string[], folderId: string | null) => {
@@ -278,11 +295,13 @@ export default function App() {
   if (authLoading) return <div className="loading">Loading</div>
 
   if (!user) {
+    const here = window.location.pathname + window.location.search
+    const loginHref = here === '/' ? '/auth/login' : `/auth/login?return_to=${encodeURIComponent(here)}`
     return (
       <main className="signin">
         <div className="signin-inner">
           <span className="signin-mark"><Icon name="home" size={24} /></span>
-          <a className="btn primary" href="/auth/login">Sign in with SSO</a>
+          <a className="btn primary" href={loginHref}>Sign in with SSO</a>
           {err && <div className="error-line">{err}</div>}
         </div>
         <div className="signin-foot">
@@ -297,6 +316,7 @@ export default function App() {
   const onLibrary = path.startsWith('/library')
   const onAdmin = path.startsWith('/admin')
   const onSettings = path.startsWith('/settings')
+  const onConnect = path.startsWith('/extension/connect')
 
   return (
     <div>
@@ -322,7 +342,7 @@ export default function App() {
         <button className="iconbtn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label="Theme">
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
         </button>
-        {!onAdmin && !onSettings && (
+        {!onAdmin && !onSettings && !onConnect && (
           <button className="btn primary labeled" onClick={() => { setAddUrl(''); setAddOpen(true) }}>
             <Icon name="plus" size={15} />
             <span className="txt">Add</span>
@@ -378,7 +398,9 @@ export default function App() {
         </div>
       )}
 
-      {onAdmin && user.is_admin ? (
+      {onConnect ? (
+        <ConnectExtension />
+      ) : onAdmin && user.is_admin ? (
         <Admin user={user} onImpersonate={impersonate} />
       ) : onSettings ? (
         <Settings
@@ -425,7 +447,7 @@ export default function App() {
         />
       )}
 
-      {!searchOpen && !onAdmin && !onSettings && (
+      {!searchOpen && !onAdmin && !onSettings && !onConnect && (
         <button className="fab" onClick={() => { setAddUrl(''); setAddOpen(true) }} aria-label="Add">
           <Icon name="plus" size={20} />
         </button>

@@ -220,8 +220,15 @@ pub fn prefixed_cookie_name(config: &Config, base: &str) -> String {
     }
 }
 
+/// Session lifetime in seconds, used by both the JWT and the cookie so they always agree.
+pub fn session_ttl_seconds(config: &Config) -> i64 {
+    let hours = config.session_ttl_hours.clamp(1, (i64::MAX / 3600) as u64) as i64;
+    hours * 3600
+}
+
 pub fn issue_session(config: &Config, user_id: Uuid, sub: &str, email: &str) -> String {
-    let exp = (time::OffsetDateTime::now_utc().unix_timestamp() + 24 * 3600) as usize;
+    let exp =
+        (time::OffsetDateTime::now_utc().unix_timestamp() + session_ttl_seconds(config)) as usize;
     let claims = SessionClaims {
         sub: sub.to_string(),
         email: email.to_string(),
@@ -245,7 +252,7 @@ pub fn parse_session(config: &Config, token: &str) -> Option<SessionClaims> {
         return Some(d.claims);
     }
     // Legacy sessions issued before aud was added: accept only if signature+exp pass and iss matches.
-    // (24h lifetime; new sessions always carry aud.)
+    // (new sessions always carry aud.)
     let mut v2 = Validation::new(jsonwebtoken::Algorithm::HS256);
     v2.validate_exp = true;
     v2.validate_aud = false;
@@ -253,6 +260,55 @@ pub fn parse_session(config: &Config, token: &str) -> Option<SessionClaims> {
     decode::<SessionClaims>(token, &key, &v2)
         .ok()
         .map(|d| d.claims)
+}
+
+#[derive(Debug, Clone)]
+pub struct IssuedExtensionToken {
+    pub token: String,
+    pub expires_at: i64,
+}
+
+/// Mint a stateless Bearer token for the Safari extension. It uses the same
+/// signing key and lifetime as the browser session (`SESSION_TTL_HOURS`) and
+/// is bound to `PUBLIC_ORIGIN` by its audience claim.
+pub fn issue_extension_token(
+    config: &Config,
+    user_id: Uuid,
+    sub: &str,
+    email: &str,
+) -> IssuedExtensionToken {
+    let expires_at = time::OffsetDateTime::now_utc().unix_timestamp() + session_ttl_seconds(config);
+    let claims = serde_json::json!({
+        "sub": sub,
+        "email": email,
+        "user_id": user_id.to_string(),
+        "iss": "linq",
+        "aud": config.public_origin,
+        "exp": expires_at,
+    });
+    let key = EncodingKey::from_secret(config.session_secret.as_bytes());
+    let token = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key)
+        .expect("sign extension token");
+    IssuedExtensionToken { token, expires_at }
+}
+
+/// Decode and verify a bridge-style JWT (extension tokens and the legacy
+/// bridge/OAuth tokens share iss "linq" and aud PUBLIC_ORIGIN).
+pub fn decode_bridge_token(
+    config: &Config,
+    token: &str,
+) -> Result<serde_json::Value, jsonwebtoken::errors::Error> {
+    let mut v = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    v.set_issuer(&["linq", "homepage"]); // legacy "homepage" iss accepted for pre-rename tokens
+    v.set_audience(&[config.public_origin.as_str()]);
+    v.validate_aud = true;
+    v.validate_exp = true;
+    jsonwebtoken::decode::<serde_json::Value>(
+        token,
+        &DecodingKey::from_secret(config.session_secret.as_bytes()),
+        &v,
+    )
+    .map(|d| d.claims)
 }
 
 pub fn session_cookie(config: &Config, token: &str) -> String {
@@ -263,7 +319,7 @@ pub fn session_cookie(config: &Config, token: &str) -> String {
     if config.cookie_secure {
         c.set_secure(true);
     }
-    c.set_max_age(cookie::time::Duration::hours(24));
+    c.set_max_age(cookie::time::Duration::seconds(session_ttl_seconds(config)));
     c.to_string()
 }
 pub fn clear_cookies(config: &Config) -> Vec<String> {
@@ -493,5 +549,101 @@ mod tests {
         let s2 = session_cookie(&c, "tok");
         assert!(s2.starts_with("linq_session=tok") && !s2.contains("Secure"));
         assert_eq!(session_cookie_name(&c), "linq_session");
+    }
+    #[test]
+    fn extension_tokens_use_session_ttl_and_are_audience_bound() {
+        let mut c = crate::config::Config::from_env();
+        c.session_secret = "unit-test-secret-that-is-long-enough".into();
+        c.public_origin = "https://linq.example.com".into();
+        c.session_ttl_hours = 72;
+        let user_id = Uuid::new_v4();
+        let before = time::OffsetDateTime::now_utc().unix_timestamp();
+        let issued = issue_extension_token(&c, user_id, "sub-ext", "ext@example.com");
+        let claims = decode_bridge_token(&c, &issued.token).expect("extension token decodes");
+        assert_eq!(
+            claims.get("iss").and_then(|v| v.as_str()),
+            Some("linq"),
+            "{}",
+            claims
+        );
+        assert_eq!(
+            claims.get("aud").and_then(|v| v.as_str()),
+            Some("https://linq.example.com")
+        );
+        let uid_str = user_id.to_string();
+        assert_eq!(
+            claims.get("user_id").and_then(|v| v.as_str()),
+            Some(uid_str.as_str())
+        );
+        let expected = 72 * 3600;
+        assert!(
+            issued.expires_at >= before + expected && issued.expires_at <= before + expected + 5,
+            "expires_at={} expected around {}",
+            issued.expires_at,
+            before + expected
+        );
+        // A token minted for one origin must not validate for another origin.
+        let mut other = c.clone();
+        other.public_origin = "https://other.example.com".into();
+        assert!(decode_bridge_token(&other, &issued.token).is_err());
+    }
+    #[test]
+    fn expired_bridge_token_is_rejected() {
+        let mut c = crate::config::Config::from_env();
+        c.session_secret = "unit-test-secret-that-is-long-enough".into();
+        c.public_origin = "https://linq.example.com".into();
+        let expired = serde_json::json!({
+            "sub": "sub",
+            "email": "e@example.com",
+            "user_id": Uuid::new_v4().to_string(),
+            "exp": (time::OffsetDateTime::now_utc().unix_timestamp() - 3600) as usize,
+            "iss": "linq",
+            "aud": c.public_origin,
+        });
+        let key = EncodingKey::from_secret(c.session_secret.as_bytes());
+        let token = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &expired, &key).unwrap();
+        assert!(decode_bridge_token(&c, &token).is_err());
+    }
+    #[test]
+    fn session_ttl_applies_to_jwt_and_cookie() {
+        let mut c = crate::config::Config::from_env();
+        c.session_ttl_hours = 168;
+        let user_id = Uuid::new_v4();
+        let before = time::OffsetDateTime::now_utc().unix_timestamp();
+        let token = issue_session(&c, user_id, "sub-1", "u@example.com");
+        let after = time::OffsetDateTime::now_utc().unix_timestamp();
+
+        let claims = parse_session(&c, &token).expect("session parses");
+        let expected = 168 * 3600;
+        assert!(
+            claims.exp as i64 >= before + expected && claims.exp as i64 <= after + expected,
+            "exp={} expected around {}",
+            claims.exp,
+            before + expected
+        );
+        let cookie = session_cookie(&c, &token);
+        assert!(
+            cookie.contains(&format!("Max-Age={}", expected)),
+            "{}",
+            cookie
+        );
+    }
+    #[test]
+    fn default_session_ttl_is_30_days() {
+        let mut c = crate::config::Config::from_env();
+        c.session_ttl_hours = 30 * 24;
+        assert_eq!(session_ttl_seconds(&c), 30 * 86_400);
+        let user_id = Uuid::new_v4();
+        let before = time::OffsetDateTime::now_utc().unix_timestamp();
+        let token = issue_session(&c, user_id, "sub-2", "u@example.com");
+        let claims = parse_session(&c, &token).expect("session parses");
+        let expected = 30 * 86_400;
+        assert!(
+            claims.exp as i64 >= before + expected && claims.exp as i64 <= before + expected + 5,
+            "exp={}",
+            claims.exp
+        );
+        let cookie = session_cookie(&c, &token);
+        assert!(cookie.contains("Max-Age=2592000"), "{}", cookie);
     }
 }
